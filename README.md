@@ -19,7 +19,7 @@ Say **"Open YouTube and find a Rust tutorial."** Press **Alt+Shift+Space** to ta
 ## Install on Windows x64
 
 1. Download and run the installer from [Releases](https://github.com/Babitdor/NovaDive/releases). It installs per user, adds a Start menu shortcut, and opens the welcome screen. The installed app does not need a Rust toolchain.
-2. Choose **Install voice** or continue with text. The default voice pack includes **Cohere Transcribe 2 Nano (Q4_K_M, 14 languages)**, with **Moonshine Medium** and **GigaAM v4** selectable under **Settings → Voice**, plus **Silero VAD** for detecting speech. Downloads are SHA-256 verified and stored in `%LOCALAPPDATA%\BUADive-Computer\voice-0.6`.
+2. Choose **Install voice** or continue with text. The default voice pack includes **Cohere Transcribe 2 Nano (Q4_K_M, 14 languages)**, with **Moonshine Medium** and **GigaAM v4** selectable under **Settings → Voice**, plus **Silero VAD** for detecting speech. Downloads are SHA-256 verified and stored in `%LOCALAPPDATA%\NovaDive-Computer\voice-0.6`.
 3. Choose a provider and sign in with its own login. Onboarding offers **Codex** and **Antigravity**; **Settings → Providers** also supports **Claude Code**, **OpenCode**, and other setup guides. Provider installs use Windows Package Manager (WinGet) when available. You can also enter an API key under **Settings → Model** and select a matching model.
 
 The Windows installer is unsigned. Speech recognition runs locally; model-based commands send the transcript, relevant screen context, and requested screenshots to your selected provider. Only use NovaDive on content you are comfortable sharing.
@@ -30,7 +30,7 @@ Requires **macOS 14 or later** on **Apple Silicon**.
 
 1. Open the disk image from [Releases](https://github.com/Babitdor/NovaDive/releases), drag NovaDive to Applications, and launch it. The app is not notarized yet; allow it under **System Settings → Privacy & Security → Open Anyway**.
 2. In **System Settings → Privacy & Security**, enable NovaDive under **Accessibility** and **Screen & System Audio Recording**, then reopen the app. macOS asks for microphone access the first time you speak.
-3. Choose **Install voice** (about 308 MiB) or continue with text. Voice files are stored in `~/Library/Application Support/BUADive-Computer/voice-0.6`.
+3. Choose **Install voice** (about 308 MiB) or continue with text. Voice files are stored in `~/Library/Application Support/NovaDive-Computer/voice-0.6`.
 4. Choose a provider and sign in. Provider installs use [Homebrew](https://brew.sh), and sign-in opens in Terminal.
 
 An update not signed with the same Developer ID is treated as a new app by macOS, so permissions may need to be granted again.
@@ -57,16 +57,16 @@ cargo build --locked --release --workspace
 cargo test --locked --workspace
 
 # Launch the app
-.\target\release\buadive.exe
+.\target\release\novadive.exe
 
 # Run a live task with a full trace
-.\target\release\buadive.exe run "Open Calculator and compute 57 * 8" --model gemini-helium --effort low
+.\target\release\novadive.exe run "Open Calculator and compute 57 * 8" --model gemini-helium --effort low
 
 # Render a headless UI snapshot
-.\target\release\buadive.exe snap --out timeline.png --tab timeline
+.\target\release\novadive.exe snap --out timeline.png --tab timeline
 ```
 
-The workspace is split into `buadive-core`, `buadive-uia`, `buadive-cursor`, `buadive-providers`, `buadive-voice`, `buadive-agent`, and `buadive-app`.
+The workspace is split into `novadive-core`, `novadive-uia`, `novadive-cursor`, `novadive-providers`, `novadive-voice`, `novadive-agent`, and `novadive-app`.
 
 ## Packaging and releases
 

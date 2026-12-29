@@ -17,7 +17,7 @@ While FlashCUA's 100 ms/turn server numbers rely on custom B300 GPU kernels (NVF
 3. **Elapsed-Time (`dt_ms`) Behavior Prompting**
    - Stamp exact elapsed milliseconds since the previous desktop action alongside every UIA diff and screenshot (`dt=140ms`) so fast models recognize in-progress OS/browser animations (~500–1000 ms) instead of panic-retrying clicks or double-toggling windows.
 4. **Dirty-Region / Delta Crop Screenshots**
-   - Reuse NovaDive's existing 48-tile local CV diff (`buadive-cursor::cv_watch`) to detect localized UI changes (popups, dropdowns, chat replies, tooltips) and send a crisp cropped patch of the changed bounding box rather than re-encoding the full window on consecutive turns.
+   - Reuse NovaDive's existing 48-tile local CV diff (`novadive-cursor::cv_watch`) to detect localized UI changes (popups, dropdowns, chat replies, tooltips) and send a crisp cropped patch of the changed bounding box rather than re-encoding the full window on consecutive turns.
 5. **Resolution-Downscaled Ahead-of-Time Context Compaction**
    - Extend Dive 2/3's background watermarked pre-compaction to keep only the latest screenshot at full resolution while downscaling or dropping older visual frames in history (`>10×` visual token reduction on long sessions with zero turn stalls).
 
@@ -27,9 +27,9 @@ While FlashCUA's 100 ms/turn server numbers rely on custom B300 GPU kernels (NVF
 
 Extend the single shared Rust workspace (`windows.rs` + `macos.rs` → `+ linux.rs`) to Linux desktops (Ubuntu / X11 & Wayland):
 
-- **`buadive-uia/src/engine/linux.rs`**: Native AT-SPI2 accessibility tree extraction, live control verification (`verify_target`), browser tab discovery, and focus/window event watching (`watcher/linux.rs`).
-- **`buadive-cursor/src/{input,screenshot,clipboard,apps,panel}/linux.rs`**: Low-latency X11/Wayland pointer/keyboard injection, PipeWire/XShm fast scaled BGRA capture, clipboard support, and optional click-through overlay.
-- **`buadive-app`**: Headless CLI + MCP server (`buadive mcp`, `buadive run`, `buadive uia-dump`) first, followed by desktop notch & tray integration.
+- **`novadive-uia/src/engine/linux.rs`**: Native AT-SPI2 accessibility tree extraction, live control verification (`verify_target`), browser tab discovery, and focus/window event watching (`watcher/linux.rs`).
+- **`novadive-cursor/src/{input,screenshot,clipboard,apps,panel}/linux.rs`**: Low-latency X11/Wayland pointer/keyboard injection, PipeWire/XShm fast scaled BGRA capture, clipboard support, and optional click-through overlay.
+- **`novadive-app`**: Headless CLI + MCP server (`novadive mcp`, `novadive run`, `novadive uia-dump`) first, followed by desktop notch & tray integration.
 
 ---
 
@@ -37,5 +37,5 @@ Extend the single shared Rust workspace (`windows.rs` + `macos.rs` → `+ linux.
 
 With native Linux AT-SPI2 + X11 support in the shared Rust workspace, NovaDive can run directly inside standardized [cua-speedrun](https://cuaspeedrun.com/) **OSWorld-50** Ubuntu containers:
 
-- Implement a lightweight `cua-speedrun` agent adapter invoking `buadive` (off-the-clock CLI/session warmup in `init.py`, strictly on-the-clock wall-time measurement per task).
+- Implement a lightweight `cua-speedrun` agent adapter invoking `novadive` (off-the-clock CLI/session warmup in `init.py`, strictly on-the-clock wall-time measurement per task).
 - Evaluate our Pareto leaders from [MODELS.md](MODELS.md) (`opencode/deepseek-v4.1-flash-free`, `gpt-6.1-terra low`, `gpt-6-luna low`, `gemini-helium low`) and publish reproducible OSWorld-50 accuracy + median/mean wall-clock results alongside WindowsAgentArena benchmarks.

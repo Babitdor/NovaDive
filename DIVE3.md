@@ -14,17 +14,17 @@ NovaDive 2 (`v2.0.0`, `v2.0.1`, and merged PRs #2, #3, #6, #8, #9, #11 plus Issu
 
 | Dive 2 Pillar | Status on `main` (`d2a8605`) | Implementation |
 |---|---|---|
-| Concurrent session prep & scoped readiness cache | **Shipped** | [prepare.rs](crates/buadive-agent/src/prepare.rs), [readiness.rs](crates/buadive-providers/src/readiness.rs) |
-| Deterministic Rust controller & finite-choice ranking ("none of these") | **Shipped** | [controller.rs](crates/buadive-agent/src/controller.rs), [local.rs](crates/buadive-agent/src/local.rs) |
-| Streamed JSONL / envelope action execution & Single Desktop Execution Gate | **Shipped** | [stream_parser.rs](crates/buadive-providers/src/stream_parser.rs), [gate.rs](crates/buadive-agent/src/gate.rs) |
-| Adaptive steering, task records, draft binding & barge-in audio ring | **Shipped** | [steerer.rs](crates/buadive-voice/src/steerer.rs), [task_record.rs](crates/buadive-agent/src/task_record.rs), [ring.rs](crates/buadive-voice/src/ring.rs) |
-| Context-aware speech corrector, Moonshine Medium & Russian GigaAM v4 | **Shipped** | [corrector.rs](crates/buadive-voice/src/corrector.rs), [russian.rs](crates/buadive-core/src/russian.rs) |
-| Targeted UIA snapshots, event-driven watcher & background verification | **Shipped** | [engine.rs](crates/buadive-uia/src/engine.rs), [watcher.rs](crates/buadive-uia/src/watcher.rs), [verify.rs](crates/buadive-agent/src/verify.rs) |
-| Dive Lens overlay, bounded input tracking & emergency release | **Shipped** | [lens.rs](crates/buadive-cursor/src/lens.rs), [lens_flow.rs](crates/buadive-agent/src/lens_flow.rs), [input.rs](crates/buadive-cursor/src/input.rs) |
-| Compact monotone notch, hide notch, close to tray & single-instance relaunch | **Shipped** | [notch.rs](crates/buadive-app/src/notch.rs), [instance.rs](crates/buadive-app/src/instance.rs) |
-| Network health diagnosis, bounded offline retry & BYOK error preservation | **Shipped** | [network.rs](crates/buadive-core/src/network.rs), [byok.rs](crates/buadive-providers/src/byok.rs), [claude_stream.rs](crates/buadive-providers/src/claude_stream.rs) |
-| Dive Arena deterministic replay gates & Windows/macOS PR CI | **Shipped** | [arena.rs](crates/buadive-agent/src/arena.rs), [.github/workflows/ci.yml](.github/workflows/ci.yml) |
-| Speaker verification & spoken feedback scaffolds | **Partial** | [speaker.rs](crates/buadive-voice/src/speaker.rs), [speech_out.rs](crates/buadive-voice/src/speech_out.rs) — local enrollment UI & TTS weights remain opt-in |
+| Concurrent session prep & scoped readiness cache | **Shipped** | [prepare.rs](crates/novadive-agent/src/prepare.rs), [readiness.rs](crates/novadive-providers/src/readiness.rs) |
+| Deterministic Rust controller & finite-choice ranking ("none of these") | **Shipped** | [controller.rs](crates/novadive-agent/src/controller.rs), [local.rs](crates/novadive-agent/src/local.rs) |
+| Streamed JSONL / envelope action execution & Single Desktop Execution Gate | **Shipped** | [stream_parser.rs](crates/novadive-providers/src/stream_parser.rs), [gate.rs](crates/novadive-agent/src/gate.rs) |
+| Adaptive steering, task records, draft binding & barge-in audio ring | **Shipped** | [steerer.rs](crates/novadive-voice/src/steerer.rs), [task_record.rs](crates/novadive-agent/src/task_record.rs), [ring.rs](crates/novadive-voice/src/ring.rs) |
+| Context-aware speech corrector, Moonshine Medium & Russian GigaAM v4 | **Shipped** | [corrector.rs](crates/novadive-voice/src/corrector.rs), [russian.rs](crates/novadive-core/src/russian.rs) |
+| Targeted UIA snapshots, event-driven watcher & background verification | **Shipped** | [engine.rs](crates/novadive-uia/src/engine.rs), [watcher.rs](crates/novadive-uia/src/watcher.rs), [verify.rs](crates/novadive-agent/src/verify.rs) |
+| Dive Lens overlay, bounded input tracking & emergency release | **Shipped** | [lens.rs](crates/novadive-cursor/src/lens.rs), [lens_flow.rs](crates/novadive-agent/src/lens_flow.rs), [input.rs](crates/novadive-cursor/src/input.rs) |
+| Compact monotone notch, hide notch, close to tray & single-instance relaunch | **Shipped** | [notch.rs](crates/novadive-app/src/notch.rs), [instance.rs](crates/novadive-app/src/instance.rs) |
+| Network health diagnosis, bounded offline retry & BYOK error preservation | **Shipped** | [network.rs](crates/novadive-core/src/network.rs), [byok.rs](crates/novadive-providers/src/byok.rs), [claude_stream.rs](crates/novadive-providers/src/claude_stream.rs) |
+| Dive Arena deterministic replay gates & Windows/macOS PR CI | **Shipped** | [arena.rs](crates/novadive-agent/src/arena.rs), [.github/workflows/ci.yml](.github/workflows/ci.yml) |
+| Speaker verification & spoken feedback scaffolds | **Partial** | [speaker.rs](crates/novadive-voice/src/speaker.rs), [speech_out.rs](crates/novadive-voice/src/speech_out.rs) — local enrollment UI & TTS weights remain opt-in |
 | Apple Silicon macOS port | **In Progress** | [PR #1](https://github.com/AliSharjeell/BUADive/pull/1) — Windows checks passed; awaiting rebase onto `main` + `macos-15` CI |
 | Real-model fixture scorecard (`GPT-6 Luna Low`, `Gemini Helium Low`, etc.) | **Carries into Dive 3** | Currently replay-only (`arena --trials 20`); needs repeatable live fixture scoring |
 | Optional local decision / click grounding models | **Carries into Dive 3** | Kept separate until proven faster/more accurate than Rust rules + UIA on laptops |
@@ -49,7 +49,7 @@ Keep **100% pure Rust**, single-binary packaging (target `<= 25 MiB` stripped), 
 
 | Project | Adopt in Dive 3 | Evaluate separately |
 |---|---|---|
-| **[DeskDive](https://github.com/lymvista/DeskDive)** · [site](https://deskdive.dev/) | Native un-bypassable `Confirm` HUD dialog, `WDA_EXCLUDEFROMCAPTURE` / `sharingType = .none` HUD exclusion, `[privacy] excluded_apps`, Windows out-of-process UIA Job Object helper (`--uia-helper`), `buadive mcp` + `buadive connect` for coding agents, `<= 25 MiB` binary budget | Linux X11/Wayland backend, multi-client external surface daemon |
+| **[DeskDive](https://github.com/lymvista/DeskDive)** · [site](https://deskdive.dev/) | Native un-bypassable `Confirm` HUD dialog, `WDA_EXCLUDEFROMCAPTURE` / `sharingType = .none` HUD exclusion, `[privacy] excluded_apps`, Windows out-of-process UIA Job Object helper (`--uia-helper`), `novadive mcp` + `novadive connect` for coding agents, `<= 25 MiB` binary budget | Linux X11/Wayland backend, multi-client external surface daemon |
 | **[Freefall](https://github.com/walidboulanouar/freefall)** | Layer-first element tables (`menu`/`popover`/`sheet`/`dialog` listed first + `ancestor`/`help`/`dialog` metadata), pre-click `stale_target` re-verification, `first_press` speculative risk prefetch, change-driven `settle`, window-pinned `stream_guard`, sanitized per-app user notes (`app-notes.json`), real-model fixture benchmarks (`gpt-6-luna` scored 87% success / 100% safety / 3.8s median / $0.0012/task) | Dedicated cloud decider model on every turn |
 | **[Benson](https://github.com/kenveroworks/benson)** | `ModelPromptProfile` per-model prompt/schema tuning without breaking shared prompt caching, opt-in **Stuck-Turn Deep Model Escalation**, OpenAI WebSocket + local OpenAI-compatible presets (Ollama / LM Studio / OpenRouter), dormant wake-word grammar guard (`"Dive, open..."` vs side talk) | `Earlybird-29M` tiny bundled ASR, `Smart Turn v3.2` ONNX end-of-turn detector, `Swooplet-Omni-2B` local clicker, `Paradee` local TTS |
 | **[openSkydive](https://github.com/ThinkFlowLab/openSkydive)** | Inline per-step checks in multi-step plans (`expect_text`, `expect_focus`, `expect_enabled`), **quick-click pipelining** (skip full screenshot & full tree re-walk between consecutive numbered clicks — drove Windows click speed from 16 → 149 clicks/min with 0 misses), ignore ticking clocks during settle, real-desktop click-speed benchmark | Separate local vision-model `watch_and_click` server |
@@ -134,7 +134,7 @@ Cheap models fail in distinct, repeatable ways. Tuning one shared mega-prompt fo
 
 Let users teach NovaDive short habits per app (e.g., *"In Excalidraw, prefer Mermaid import for flowcharts"*, *"In WhatsApp, never send until I say Send"*, *"In Gmail, sign off as Ali"*):
 
-- Stored locally in an owner-only `%APPDATA%\BUADive-Computer\app-notes.json` (or `~/Library/Application Support/BUADive-Computer/app-notes.json`).
+- Stored locally in an owner-only `%APPDATA%\NovaDive-Computer\app-notes.json` (or `~/Library/Application Support/NovaDive-Computer/app-notes.json`).
 - Strictly bounded (`<= 10` apps, `<= 5` lines per app, `<= 200` chars per line) so notes never crowd cheap-model context windows.
 - Injected **only** when that exact app owns the target window.
 - Stripped of prompt-injection sequences (code fences, XML/role tags, markdown headings, separator runs) and **never read by the safety gate**, so an app note can never authorize sending, deleting, or bypassing confirmation.
@@ -157,14 +157,14 @@ For consequential actions (Send, Delete, Buy, Install, Terminal, System Settings
 
 ### 3. Out-of-process Windows UIA helper in a Job Object
 
-Move heavy Windows UIA tree walks into a supervised `buadive --uia-helper` child process bound to a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with a `1.5 s` snapshot timeout:
+Move heavy Windows UIA tree walks into a supervised `novadive --uia-helper` child process bound to a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with a `1.5 s` snapshot timeout:
 
 - A hung COM/UIA implementation in a third-party app can never freeze the notch, global hotkeys, or `Esc` emergency stop.
 - Killing or closing NovaDive guarantees zero orphaned helper processes.
 
-### 4. Built-in MCP server (`buadive mcp`) + `buadive connect`
+### 4. Built-in MCP server (`novadive mcp`) + `novadive connect`
 
-Expose NovaDive's fast Rust desktop eyes and hands to coding agents over standard `stdio` MCP (`buadive mcp`), plus a 1-command `buadive connect` installer for **Claude Code, Codex, Antigravity, Cursor, OpenCode, and T3 Code**:
+Expose NovaDive's fast Rust desktop eyes and hands to coding agents over standard `stdio` MCP (`novadive mcp`), plus a 1-command `novadive connect` installer for **Claude Code, Codex, Antigravity, Cursor, OpenCode, and T3 Code**:
 
 - Tools: `desktop_observe` (layer-first UIA + optional cropped/Set-of-Mark screenshot), `desktop_act` (single or verified `run_plan`), `desktop_lens` (read user's highlighted selection), `desktop_status`, and `desktop_stop`.
 - Every MCP call flows through the **exact same** Single Desktop Execution Gate, `excluded_apps`, local un-bypassable `Confirm` dialog, physical human-takeover pause, and `Esc` emergency stop.
@@ -190,7 +190,7 @@ Expose NovaDive's fast Rust desktop eyes and hands to coding agents over standar
 
 ### Dive Arena Live (real-model cheap-model benchmark)
 
-Keep `buadive arena --trials 20` as the zero-cost deterministic CI gate on every PR, and add **`buadive arena --live`** driving a built-in deterministic **Fixture App** (no real accounts, emails, or public posts):
+Keep `novadive arena --trials 20` as the zero-cost deterministic CI gate on every PR, and add **`novadive arena --live`** driving a built-in deterministic **Fixture App** (no real accounts, emails, or public posts):
 
 | Fixture Scenario | What it tests |
 |---|---|
@@ -217,11 +217,11 @@ Publish a per-commit scorecard for **`GPT-6 Luna Low`**, **`Gemini Helium Low`**
 | Phase | Status on `DIVE3` | Deliverable | Acceptance Gate |
 |---|---|---|---|
 | **0** | **Implemented** | Quick wins from PR #12/#13/#14/#15 & hygiene (`find_node` stale/unique-name guard, natural `"okay, stop"` cancel phrases, `revises_plan` mid-batch interruption, instant un-hide notch fix, OpenCode per-model free-limit & model catalog fix) | All unit + workspace tests + CI green; zero regression on Russian/English commands |
-| **1** | **Implemented** | Layer-first UIA tables (`menu`/`popover`/`sheet`/`dialog`, `ancestor`/`help`, `Protected` vs `Unavailable`), pre-click `stale_target` re-read, and out-of-process Windows UIA Job Object helper (`buadive uia-helper`) | Moving-list and modal-overlay tests pass with `0` wrong-target clicks; hung UIA helper never blocks `Esc` |
+| **1** | **Implemented** | Layer-first UIA tables (`menu`/`popover`/`sheet`/`dialog`, `ancestor`/`help`, `Protected` vs `Unavailable`), pre-click `stale_target` re-read, and out-of-process Windows UIA Job Object helper (`novadive uia-helper`) | Moving-list and modal-overlay tests pass with `0` wrong-target clicks; hung UIA helper never blocks `Esc` |
 | **2** | **Implemented** | Verified multi-step plans (`expect_*`), quick-click pipelining, change-driven settle (clock-ignored), speculative `first_press` prefetch, and window-pinned stream guard | Mid-plan modal or window switch halts batch immediately; consecutive safe clicks pipeline cleanly |
 | **3** | **Implemented** | Set-of-Mark numbered badges (`#1..#48`) on screenshots + zero-LLM `"Show numbers"` / `"Click N"` voice commands + sanitized `app-notes.json` + **Cohere Transcribe 2 Nano** default local STT + idle STT RAM unload & shortcut reload | Cheap models hit unlabeled/duplicate icons reliably; injection strings in app notes never affect safety gate |
-| **4** | **Implemented** | `ModelPromptProfile` tuning (`gpt-6-luna` low, `gemini-helium` low, `claude-haiku`, local VLMs), opt-in 1-turn stuck escalation, 1-click OpenRouter / Ollama / LM Studio presets, dormant wake-word grammar guard, and `buadive arena --live` | Prompt cache prefix stays byte-identical; stuck streak escalates once then returns to cheap model |
-| **5** | **Implemented** | Un-bypassable local `Confirm` HUD dialog (`set_confirm_dialog_hwnd` + `WH_CBT` wired to `AgentHarness`), `WDA_EXCLUDEFROMCAPTURE` HUD exclusion, `[privacy] excluded_apps`, background tray default + Windows startup (`--background`), off-GitHub Ed25519 signed auto-updater (`release-keygen` / `sign-release`), and `buadive mcp` + `buadive connect` | External MCP clients drive desktop safely, cannot click through Confirm, and compromised GitHub accounts cannot ship unsigned builds |
+| **4** | **Implemented** | `ModelPromptProfile` tuning (`gpt-6-luna` low, `gemini-helium` low, `claude-haiku`, local VLMs), opt-in 1-turn stuck escalation, 1-click OpenRouter / Ollama / LM Studio presets, dormant wake-word grammar guard, and `novadive arena --live` | Prompt cache prefix stays byte-identical; stuck streak escalates once then returns to cheap model |
+| **5** | **Implemented** | Un-bypassable local `Confirm` HUD dialog (`set_confirm_dialog_hwnd` + `WH_CBT` wired to `AgentHarness`), `WDA_EXCLUDEFROMCAPTURE` HUD exclusion, `[privacy] excluded_apps`, background tray default + Windows startup (`--background`), off-GitHub Ed25519 signed auto-updater (`release-keygen` / `sign-release`), and `novadive mcp` + `novadive connect` | External MCP clients drive desktop safely, cannot click through Confirm, and compromised GitHub accounts cannot ship unsigned builds |
 | **6** | **Next (macOS)** | Land macOS PR #1 + decoupled Mac release workflow + Bluetooth mic fallback + `Smart Turn` ONNX evaluation | Both `Test Windows` and `Test macOS (Apple Silicon)` CI green; release binary stays `<= 25 MiB` |
 
 ### Separate experiments (opt-in only until proven on ordinary laptops)

@@ -1,17 +1,17 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/buadive-core",
-    "crates/buadive-uia",
-    "crates/buadive-cursor",
-    "crates/buadive-providers",
-    "crates/buadive-voice",
-    "crates/buadive-agent",
-    "crates/buadive-app",
+    "crates/novadive-core",
+    "crates/novadive-uia",
+    "crates/novadive-cursor",
+    "crates/novadive-providers",
+    "crates/novadive-voice",
+    "crates/novadive-agent",
+    "crates/novadive-app",
 ]
 
 [workspace.package]
-version = "3.0.2"
+version = "4.0.0"
 edition = "2024"
 authors = ["Ali Sharjeel"]
 license = "MIT"
@@ -73,12 +73,12 @@ objc2-screen-capture-kit = "0.3"
 block2 = "0.6"
 dispatch2 = "0.3"
 
-buadive-core = { path = "crates/buadive-core" }
-buadive-uia = { path = "crates/buadive-uia" }
-buadive-cursor = { path = "crates/buadive-cursor" }
-buadive-providers = { path = "crates/buadive-providers" }
-buadive-voice = { path = "crates/buadive-voice" }
-buadive-agent = { path = "crates/buadive-agent" }
+novadive-core = { path = "crates/novadive-core" }
+novadive-uia = { path = "crates/novadive-uia" }
+novadive-cursor = { path = "crates/novadive-cursor" }
+novadive-providers = { path = "crates/novadive-providers" }
+novadive-voice = { path = "crates/novadive-voice" }
+novadive-agent = { path = "crates/novadive-agent" }
 
 [profile.release]
 opt-level = 3

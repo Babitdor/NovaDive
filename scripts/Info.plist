@@ -2,11 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleIdentifier</key><string>com.buadive.app</string>
-    <key>CFBundleName</key><string>BUA Dive</string>
-    <key>CFBundleDisplayName</key><string>BUA Dive</string>
-    <key>CFBundleExecutable</key><string>buadive</string>
-    <key>CFBundleIconFile</key><string>buadive</string>
+    <key>CFBundleIdentifier</key><string>com.novadive.app</string>
+    <key>CFBundleName</key><string>NovaDive</string>
+    <key>CFBundleDisplayName</key><string>NovaDive</string>
+    <key>CFBundleExecutable</key><string>novadive</string>
+    <key>CFBundleIconFile</key><string>novadive</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>@VERSION@</string>
     <key>CFBundleVersion</key><string>@VERSION@</string>

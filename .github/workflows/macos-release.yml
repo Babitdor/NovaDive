@@ -36,14 +36,14 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           sh ./scripts/package-mac.sh
-          [ "v$(./target/release/buadive --version | cut -d' ' -f2)" = "$TAG" ]
+          [ "v$(./target/release/novadive --version | cut -d' ' -f2)" = "$TAG" ]
       - uses: actions/upload-artifact@v4
         with:
           name: mac-app
           if-no-files-found: error
           path: |
-            target/release/BUA-Dive-macOS-arm64.zip
-            target/release/BUA-Dive-macOS-arm64.dmg
+            target/release/NovaDive-Setup.zip
+            target/release/NovaDive-Setup.dmg
 
   publish:
     needs: build
@@ -58,4 +58,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
-        run: gh release upload "$TAG" BUA-Dive-macOS-arm64.zip BUA-Dive-macOS-arm64.dmg --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" NovaDive-Setup.zip NovaDive-Setup.dmg --clobber --repo "$GITHUB_REPOSITORY"

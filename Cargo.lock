@@ -224,171 +224,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "buadive-agent"
-version = "3.0.2"
-dependencies = [
- "anyhow",
- "buadive-core",
- "buadive-cursor",
- "buadive-providers",
- "buadive-uia",
- "buadive-voice",
- "chrono",
- "cozy-chess",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "parking_lot",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "uuid",
- "windows 0.58.0",
-]
-
-[[package]]
-name = "buadive-app"
-version = "3.0.2"
-dependencies = [
- "anyhow",
- "arboard",
- "base64 0.22.1",
- "buadive-agent",
- "buadive-core",
- "buadive-cursor",
- "buadive-providers",
- "buadive-uia",
- "buadive-voice",
- "chrono",
- "clap",
- "fontdue",
- "image",
- "keyframe",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-foundation",
- "parking_lot",
- "reqwest",
- "ring",
- "rune",
- "rune-kit",
- "rune-theme-opencode",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "tiny-skia",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "windows 0.58.0",
- "winresource",
- "zip",
-]
-
-[[package]]
-name = "buadive-core"
-version = "3.0.2"
-dependencies = [
- "anyhow",
- "chrono",
- "parking_lot",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "buadive-cursor"
-version = "3.0.2"
-dependencies = [
- "anyhow",
- "arboard",
- "base64 0.22.1",
- "block2",
- "buadive-core",
- "buadive-uia",
- "dispatch2",
- "fontdue",
- "image",
- "objc2",
- "objc2-app-kit",
- "objc2-application-services",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation",
- "objc2-quartz-core",
- "objc2-screen-capture-kit",
- "parking_lot",
- "serde",
- "serde_json",
- "tiny-skia",
- "tokio",
- "tracing",
- "windows 0.58.0",
-]
-
-[[package]]
-name = "buadive-providers"
-version = "3.0.2"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "buadive-core",
- "parking_lot",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "buadive-uia"
-version = "3.0.2"
-dependencies = [
- "anyhow",
- "buadive-core",
- "chrono",
- "objc2",
- "objc2-app-kit",
- "objc2-application-services",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation",
- "parking_lot",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "windows 0.58.0",
- "windows-core 0.58.0",
-]
-
-[[package]]
-name = "buadive-voice"
-version = "3.0.2"
-dependencies = [
- "anyhow",
- "buadive-core",
- "cpal",
- "libloading 0.8.9",
- "ort",
- "parking_lot",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1516,6 +1351,171 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "novadive-agent"
+version = "4.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "cozy-chess",
+ "novadive-core",
+ "novadive-cursor",
+ "novadive-providers",
+ "novadive-uia",
+ "novadive-voice",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "novadive-app"
+version = "4.0.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "fontdue",
+ "image",
+ "keyframe",
+ "novadive-agent",
+ "novadive-core",
+ "novadive-cursor",
+ "novadive-providers",
+ "novadive-uia",
+ "novadive-voice",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "parking_lot",
+ "reqwest",
+ "ring",
+ "rune",
+ "rune-kit",
+ "rune-theme-opencode",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tiny-skia",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows 0.58.0",
+ "winresource",
+ "zip",
+]
+
+[[package]]
+name = "novadive-core"
+version = "4.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "novadive-cursor"
+version = "4.0.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "base64 0.22.1",
+ "block2",
+ "dispatch2",
+ "fontdue",
+ "image",
+ "novadive-core",
+ "novadive-uia",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-application-services",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "objc2-screen-capture-kit",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tiny-skia",
+ "tokio",
+ "tracing",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "novadive-providers"
+version = "4.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "novadive-core",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "novadive-uia"
+version = "4.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "novadive-core",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-application-services",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "windows 0.58.0",
+ "windows-core 0.58.0",
+]
+
+[[package]]
+name = "novadive-voice"
+version = "4.0.0"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "libloading 0.8.9",
+ "novadive-core",
+ "ort",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
