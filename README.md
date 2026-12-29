@@ -12,12 +12,6 @@ Speak while it works. Change your mind mid-task. See every move.
 
 [Windows](#install-on-windows-x64) · [macOS](#install-on-macos) · [Appearance](#appearance) · [Model Guide](MODELS.md) · [How it works](#how-it-works) · [Build from source](#developer-quick-start) · [Benchmarks](#benchmarks) · [Dive 4 Roadmap](DIVE4.md)
 
-<img src="assets/bua-dive-demo.gif" width="880" alt="NovaDive performing desktop tasks in real time with Gemini Pro Helium Low">
-
-<sub>Recorded with Gemini Pro Helium Low. The montage includes cuts, but all footage plays at real-time speed.</sub>
-
-**[Watch the full demo on YouTube](https://youtu.be/T0ufoQ_AD7Q)**
-
 </div>
 
 Say **“Open YouTube and find a Rust tutorial.”** By the time you reach “and”, NovaDive can already be opening YouTube. The next update carries the whole sentence so the agent can search in the tab it just opened. Say “actually, make it about ownership” to steer the same run.
@@ -113,8 +107,8 @@ Open the companion timeline to inspect the utterance, steering updates, UI snaps
 
 ## Install on Windows x64
 
-1. Download **BUA-Dive-Setup.exe** from [Releases](https://github.com/Babitdor/NovaDive/releases) when available, or [build from source](#developer-quick-start). Quit any earlier instance first, from the tray icon if its window is closed.
-2. Open the installer. It copies the app to `%LOCALAPPDATA%\Programs\BUA Dive`, adds **BUA Dive** to Start and opens the welcome screen. The installed app runs without a Rust toolchain.
+1. Download the Windows installer from [Releases](https://github.com/Babitdor/NovaDive/releases) when available, or [build from source](#developer-quick-start). Quit any earlier instance first, from the tray icon if its window is closed.
+2. Open the installer. It installs the app for the current user, adds it to Start and opens the welcome screen. The installed app runs without a Rust toolchain.
 3. Choose **Install voice** or continue with text. The default voice pack includes **Cohere Transcribe 2 Nano (Q4_K_M, 14 languages)** (with **Moonshine Medium** and **GigaAM v4** also selectable in **Settings → Voice**) and **Silero VAD** to detect when you start and stop speaking. The installer verifies SHA-256 hashes for models, transcribe.cpp and ONNX Runtime before installing them in `%LOCALAPPDATA%\BUADive-Computer\voice-0.6`.
 4. Choose one provider and sign in using its own interface. Onboarding offers Codex and Antigravity. **Settings → Providers** also offers Claude Code, OpenCode and setup guides for other tools. The install buttons use Windows Package Manager and accept its package and source agreements. Windows may ask to approve runtime dependencies. If WinGet is missing, install Microsoft App Installer when prompted, then retry. For direct API access, enter your key in **Controls** and select a matching model. Keys are saved in the local configuration file.
 
@@ -128,8 +122,8 @@ Open **Settings → Voice → Speech language** and pick **Russian + English**. 
 
 Needs macOS 14 or later on Apple Silicon.
 
-1. Open **BUA-Dive-macOS-arm64.dmg** from [Releases](https://github.com/Babitdor/NovaDive/releases) when available, or [build from source](#developer-quick-start). Drag **BUA Dive** to Applications. The app isn't notarized yet, so macOS blocks the first launch. Allow it under **System Settings → Privacy & Security → Open Anyway**.
-2. Under **System Settings → Privacy & Security**, turn on BUA Dive in **Accessibility** (to read and use controls) and in **Screen & System Audio Recording** (for screenshots), then reopen the app. macOS asks for the microphone the first time you talk.
+1. Open the macOS disk image from [Releases](https://github.com/Babitdor/NovaDive/releases) when available, or [build from source](#developer-quick-start). Drag the app to Applications. The app isn't notarized yet, so macOS blocks the first launch. Allow it under **System Settings → Privacy & Security → Open Anyway**.
+2. Under **System Settings → Privacy & Security**, turn on the app in **Accessibility** (to read and use controls) and in **Screen & System Audio Recording** (for screenshots), then reopen the app. macOS asks for the microphone the first time you talk.
 3. Choose **Install voice** (about 308 MiB) or continue with text. The voice files go in `~/Library/Application Support/BUADive-Computer/voice-0.6`.
 4. Choose a provider and sign in. The install buttons use [Homebrew](https://brew.sh). Sign-in opens in Terminal.
 
@@ -158,7 +152,7 @@ What differs on a Mac: the notch sits at the top of the main display, below the 
 | `buadive-cursor` | Win32 cursor overlay, native input, screen annotation, clipboard, app discovery, screenshots and visual change detection |
 | `buadive-providers` | Persistent warm sessions for ACP (`agy acp`, `opencode acp`, Cursor, Kiro), `codex app-server`, Claude `stream-json`, streaming HTTP/2 BYOK clients, full BYOS CLI discovery, and balanced-brace JSON decision parser |
 | `buadive-voice` | WASAPI microphone capture via `cpal`, Silero speech detection, Moonshine Medium Streaming via `transcribe.dll`, and live steering roughly every three words |
-| `buadive-agent` | OpenBUA-inspired DOM-first computer-use agent loop, mid-flight steering merger, recovery guardrails, and out-of-process Win32 sandbox test target |
+| `buadive-agent` | DOM-first computer-use agent loop, mid-flight steering merger, recovery guardrails, and out-of-process Win32 sandbox test target |
 | `buadive-app` | Dynamic Notch overlay, system tray, global hotkey (`Alt+Shift+Space`), full Companion Observability App, and CLI benchmark runner |
 
 ## Developer quick start
@@ -203,9 +197,9 @@ On a Mac, `cargo build --locked --release --workspace` and `cargo test --locked 
 
 ## Packaging and releases
 
-Run `.\scripts\package.ps1` from the repository root to create `target\release\BUA-Dive-Setup.exe`. Keep that filename when distributing it. Running `buadive.exe` directly starts the portable version.
+Run `.\scripts\package.ps1` from the repository root to create the Windows installer. Keep that filename when distributing it. Running `buadive.exe` directly starts the portable version.
 
-On a Mac, run `./scripts/package-mac.sh` to create `target/release/BUA-Dive-macOS-arm64.dmg` and the `.zip` that the updater downloads. Set `SIGN_IDENTITY` and `NOTARY_PROFILE` to sign and notarize it for distribution.
+On a Mac, run `./scripts/package-mac.sh` to create the macOS disk image and the `.zip` that the updater downloads. Set `SIGN_IDENTITY` and `NOTARY_PROFILE` to sign and notarize it for distribution.
 
 For a stable release, update the workspace version and lockfile, push to main, then run [Publish NovaDive](https://github.com/Babitdor/NovaDive/actions/workflows/windows-release.yml) from main. This manual workflow tests the workspace, builds the Windows installer and creates a GitHub release tagged with the executable version. [Publish NovaDive for macOS](https://github.com/Babitdor/NovaDive/actions/workflows/macos-release.yml) then builds the Mac app and adds it to that release, so a failed Mac build never blocks Windows. Run it by hand to retry. Pushing commits alone does not publish anything. The public updater needs a stable release with those exact asset names and GitHub's SHA-256 digest. A private repository or an empty release list shows “No public release yet”.
 
