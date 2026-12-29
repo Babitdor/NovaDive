@@ -35,7 +35,7 @@ jobs:
         env:
           TAG: ${{ steps.release.outputs.tag }}
         run: |
-          ./scripts/package-mac.sh
+          sh ./scripts/package-mac.sh
           [ "v$(./target/release/buadive --version | cut -d' ' -f2)" = "$TAG" ]
       - uses: actions/upload-artifact@v4
         with:
