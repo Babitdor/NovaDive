@@ -328,10 +328,9 @@ fn main() -> Result<()> {
                 })?),
                 None => None,
             };
-            theme::sync(
-                theme_override.unwrap_or(saved.theme),
-                accent_override.unwrap_or(saved.accent),
-            );
+            let resolved_theme = theme_override.unwrap_or(saved.theme);
+            let resolved_accent = accent_override.unwrap_or(saved.accent);
+            theme::sync(resolved_theme, resolved_accent);
             if tab == "notch" { return notch::preview(&out); }
             if tab == "confirm" { return confirm::preview(Path::new(&out)); }
             if tab == "annotations" { return buadive_cursor::annotate::preview(&out); }
@@ -340,7 +339,7 @@ fn main() -> Result<()> {
                 "tests" => companion::ActiveTab::Tests,
                 _ => companion::ActiveTab::Timeline,
             };
-            companion::render_headless_snap(&out, t, &tab, theme_override, accent_override)?;
+            companion::render_headless_snap(&out, t, &tab, resolved_theme, resolved_accent)?;
             println!("Rendered Rune UI snapshot to {}", out);
             Ok(())
         }

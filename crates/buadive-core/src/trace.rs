@@ -385,13 +385,21 @@ impl TraceStore {
     }
 
     #[cfg(not(test))]
-    fn write_latest_trace(md: &str) {
-        let log_dir = crate::AppConfig::config_path()
+    fn latest_trace_path() -> std::path::PathBuf {
+        crate::AppConfig::config_path()
             .parent()
             .map(|p| p.join("logs"))
-            .unwrap_or_else(|| std::env::temp_dir().join("buadive-logs"));
-        if std::fs::create_dir_all(&log_dir).is_ok() {
-            let _ = std::fs::write(log_dir.join("latest-trace.md"), md);
+            .unwrap_or_else(|| std::env::temp_dir().join("buadive-logs"))
+            .join("latest-trace.md")
+    }
+
+    #[cfg(not(test))]
+    fn write_latest_trace(md: &str) {
+        let path = Self::latest_trace_path();
+        if let Some(log_dir) = path.parent()
+            && std::fs::create_dir_all(log_dir).is_ok()
+        {
+            let _ = std::fs::write(path, md);
         }
     }
 
@@ -427,16 +435,25 @@ impl TraceStore {
         };
         #[cfg(not(test))]
         if let Some(md) = exported {
-            let log_dir = crate::AppConfig::config_path()
-                .parent()
-                .map(|p| p.join("logs"))
-                .unwrap_or_else(|| std::env::temp_dir().join("buadive-logs"));
-            if std::fs::create_dir_all(&log_dir).is_ok() {
-                let _ = std::fs::write(log_dir.join("latest-trace.md"), md);
-            }
+            Self::write_latest_trace(&md);
         }
         #[cfg(test)]
         let _ = exported;
+    }
+
+    fn remove_trace_file(path: &std::path::Path) -> std::io::Result<()> {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn clear(&self) -> std::io::Result<()> {
+        self.inner.write().clear();
+        #[cfg(not(test))]
+        Self::remove_trace_file(&Self::latest_trace_path())?;
+        Ok(())
     }
 
     pub fn runs(&self) -> Vec<RunTrace> {
@@ -469,6 +486,28 @@ mod tests {
         assert_eq!(store.latest_run().unwrap().events.len(), 4);
         store.start_run(RunTrace::new("new", "test", "model", "low"));
         assert!(store.resume(&id, "old").is_none());
+    }
+
+    #[test]
+    fn clear_removes_all_runs_and_lookups() {
+        let store = TraceStore::new();
+        let first = store.start_run(RunTrace::new("one", "test", "model", "low"));
+        let second = store.start_run(RunTrace::new("two", "test", "model", "low"));
+        assert_eq!(store.runs().len(), 2);
+        store.clear().unwrap();
+        assert!(store.runs().is_empty());
+        assert!(store.latest_run().is_none());
+        assert!(store.get_run(&first).is_none());
+        assert!(store.get_run(&second).is_none());
+    }
+
+    #[test]
+    fn trace_file_cleanup_removes_the_file_and_accepts_missing() {
+        let path = std::env::temp_dir().join(format!("buadive-trace-{}.md", Uuid::new_v4()));
+        std::fs::write(&path, "last trace").unwrap();
+        TraceStore::remove_trace_file(&path).unwrap();
+        assert!(!path.exists());
+        TraceStore::remove_trace_file(&path).unwrap();
     }
 
     #[test]

@@ -7,3 +7,5 @@ Thumbs.db
 .env
 config.local.json
 artifacts/
+.nova/
+.serena/

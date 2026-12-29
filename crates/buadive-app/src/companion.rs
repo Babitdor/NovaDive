@@ -25,7 +25,7 @@ use rune_kit::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Crisp 16x16 minimal Lucide-style vector icons
 static ICON_TIMELINE: Icon = Icon {
@@ -177,6 +177,7 @@ pub struct CompanionState {
     account_name: TextEdit,
     adding_account: Option<ProviderKind>,
     remove_confirm: bool,
+    clear_armed_until: Option<Instant>,
     discovery_version: u64,
     connection_note: Option<String>,
     installing: Option<u8>,
@@ -224,6 +225,7 @@ impl CompanionState {
             active_lens_label: None,
             speech_model: SpeechModel::from_path(&cfg.voice.stt_model_path),
             speech_installed: SpeechModel::from_path(&cfg.voice.stt_model_path).installed_path().is_some(),
+            clear_armed_until: None,
             live_word_steer: true,
             text_session: buadive_voice::next_session(),
             text_steerer: IncrementalWordSteerer::new(stride),
@@ -355,6 +357,7 @@ impl CompanionState {
             active_lens_label: None,
             speech_model: SpeechModel::Moonshine,
             speech_installed: true,
+            clear_armed_until: None,
             live_word_steer: true,
             text_session: buadive_voice::next_session(),
             text_steerer: IncrementalWordSteerer::new(3),
@@ -838,14 +841,49 @@ impl CompanionState {
         }
     }
 
+    const CLEAR_CONFIRM_WINDOW: Duration = Duration::from_secs(5);
+
+    fn clear_armed(&self) -> bool {
+        self.clear_armed_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    fn clear_button_label(&self, idle: &'static str) -> &'static str {
+        if !self.live_status.running && self.clear_armed() {
+            "Click again to clear"
+        } else {
+            idle
+        }
+    }
+
     fn clear_memory(&mut self) {
+        if self.live_status.running {
+            self.clear_armed_until = None;
+            self.toast = Some("Stop the running task before clearing".into());
+            return;
+        }
+        if !self.clear_armed() {
+            self.clear_armed_until = Some(Instant::now() + Self::CLEAR_CONFIRM_WINDOW);
+            self.toast = Some("Click again to clear saved memory, chats and sessions".into());
+            return;
+        }
+        self.clear_armed_until = None;
         let store = buadive_core::MemoryStore::new_default();
         match store.clear_all() {
             Ok(_) => {
-                if let Some(ref deps) = self.deps {
+                let trace_err = if let Some(ref deps) = self.deps {
+                    let result = deps.harness.traces.clear();
                     deps.new_session_signal.store(true, Ordering::SeqCst);
-                }
-                self.toast = Some("Cleared saved memory, scratchpad, session log, and recent tabs".into());
+                    result.err()
+                } else {
+                    None
+                };
+                self.runs.clear();
+                self.selected_run_id = None;
+                self.details = false;
+                self.toast = Some(match trace_err {
+                    Some(e) => format!("Cleared saved memory and chats, but could not delete latest-trace.md: {e}"),
+                    None => "Cleared saved memory, chats, sessions, scratchpad, session log, and recent tabs".into(),
+                });
             }
             Err(e) => {
                 self.toast = Some(format!("Could not clear memory: {e:#}"));
@@ -920,6 +958,14 @@ impl CompanionState {
         api.gemini_api_key = self.gemini_key_edit.text.trim().to_string();
         api.gemini_base_url = self.gemini_url_edit.text.trim().to_string();
         theme::sync(self.cfg_snapshot.theme, self.cfg_snapshot.accent);
+        if let Some(handle) = &self.app_handle {
+            let scheme = if theme::preset(self.cfg_snapshot.theme, self.cfg_snapshot.accent).is_light {
+                ColorScheme::Light
+            } else {
+                ColorScheme::Dark
+            };
+            handle.set_color_scheme(scheme);
+        }
 
         if let Some(ref deps) = self.deps {
             let account = self.cfg_snapshot.account_id(&self.cfg_snapshot.provider);
@@ -1677,12 +1723,13 @@ fn build_sidebar(s: &CompanionState, k: &Kit) -> El {
                                 .px(6.0)
                                 .py(2.0)
                                 .radius(4.0)
+                                .opacity(if s.live_status.running { 0.45 } else { 1.0 })
                                 .hover(bg_hover())
                                 .on_press(|s: &mut CompanionState| s.clear_memory())
                                 .child(
-                                    text("Clear")
+                                    text(s.clear_button_label("Clear"))
                                         .font(mono_style(9.5, 500.0).lh(12.0))
-                                        .color(text_dim()),
+                                        .color(if !s.live_status.running && s.clear_armed() { accent() } else { text_dim() }),
                                 ),
                         )
                         .child(
@@ -2917,9 +2964,10 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                             ),
                     )
                     .child(
-                        Button::new("Clear memory")
+                        Button::new(s.clear_button_label("Clear memory"))
                             .variant(ButtonVariant::Neutral)
                             .control_size(ControlSize::Small)
+                            .disabled(s.live_status.running)
                             .on_press(|s: &mut CompanionState| s.clear_memory())
                             .build(k)
                             .key("btn-clear-memory"),
@@ -3861,14 +3909,15 @@ pub fn render_headless_snap(
     out_path: &str,
     tab: ActiveTab,
     screen: &str,
-    theme_override: Option<UiTheme>,
-    accent_override: Option<UiAccent>,
+    ui_theme: UiTheme,
+    ui_accent: UiAccent,
 ) -> anyhow::Result<()> {
     use rune::render::cpu_boot::{CpuPainter, Scene, Target};
 
     let mut state = CompanionState::preview_demo();
-    if let Some(t) = theme_override { state.cfg_snapshot.theme = t; }
-    if let Some(a) = accent_override { state.cfg_snapshot.accent = a; }
+    state.cfg_snapshot.theme = ui_theme;
+    state.cfg_snapshot.accent = ui_accent;
+    theme::sync(ui_theme, ui_accent);
     state.tab = tab;
     match screen {
         "welcome" => state.setup_page = Some(0),
@@ -4014,5 +4063,19 @@ mod tests {
         let mut response = CloseResponse::Defer;
         rt.update(|s, tx| response = handle_close_request(s, tx));
         assert_eq!(response, CloseResponse::Close);
+    }
+
+    #[test]
+    fn clear_requires_confirmation_and_refuses_while_running() {
+        let mut state = CompanionState::preview_demo();
+        state.clear_memory();
+        assert!(state.clear_armed());
+        assert_eq!(state.clear_button_label("Clear"), "Click again to clear");
+
+        state.live_status.running = true;
+        state.clear_memory();
+        assert!(!state.clear_armed());
+        assert_eq!(state.clear_button_label("Clear"), "Clear");
+        assert_eq!(state.toast.as_deref(), Some("Stop the running task before clearing"));
     }
 }
