@@ -1,4 +1,4 @@
-use crate::discovery::{account_env, command_for_provider, resolve_executable, spawn_cli_command};
+use crate::discovery::{account_env, command_for_provider, resolve_executable, spawn_cli_command, StderrTail};
 use crate::types::{TurnDelta, TurnRequest, TurnResponse};
 use anyhow::{anyhow, Context, Result};
 use novadive_core::{ProviderKind, ReasoningEffort};
@@ -41,6 +41,7 @@ pub struct WarmAcpClient {
     current_model: Arc<Mutex<String>>,
     current_effort: Arc<Mutex<ReasoningEffort>>,
     supports_sys_prompt_append: bool,
+    stderr: StderrTail,
 }
 
 impl WarmAcpClient {
@@ -57,7 +58,7 @@ impl WarmAcpClient {
             .envs(account_env(&kind, account)?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
@@ -66,6 +67,7 @@ impl WarmAcpClient {
             .with_context(|| format!("failed to spawn {} acp", exe.display()))?;
         let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         let stdout = child.stdout.take().unwrap();
+        let stderr = StderrTail::new(child.stderr.take().unwrap());
 
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -94,29 +96,12 @@ impl WarmAcpClient {
                     continue;
                 };
 
-                // Server -> client RPC request (e.g. session/request_permission): deny cleanly so agy never runs shell/file tools itself!
-                if let (Some(req_id), Some(method)) = (msg.get("id"), msg.get("method").and_then(|m| m.as_str())) {
-                    if method == "session/request_permission" {
-                        let reject_option = msg
-                            .pointer("/params/options")
-                            .and_then(|o| o.as_array())
-                            .and_then(|arr| {
-                                arr.iter()
-                                    .find(|opt| {
-                                        opt.get("kind").and_then(|k| k.as_str()) == Some("reject_once")
-                                    })
-                                    .and_then(|opt| opt.get("optionId").and_then(|v| v.as_str()))
-                            });
-                        let result = if let Some(opt_id) = reject_option {
-                            json!({ "outcome": { "outcome": "selected", "optionId": opt_id } })
-                        } else {
-                            json!({ "outcome": { "outcome": "cancelled" } })
-                        };
-                        let resp = json!({ "jsonrpc": "2.0", "id": req_id, "result": result });
-                        let mut guard = stdin_bg.lock().await;
-                        let _ = guard.write_all(format!("{}\n", resp).as_bytes()).await;
-                        let _ = guard.flush().await;
-                    }
+                // Server -> client RPC request: always answer, or the server waits forever.
+                if let (Some(_), Some(_)) = (msg.get("id"), msg.get("method").and_then(|m| m.as_str())) {
+                    let resp = server_request_reply(&msg);
+                    let mut guard = stdin_bg.lock().await;
+                    let _ = guard.write_all(format!("{}\n", resp).as_bytes()).await;
+                    let _ = guard.flush().await;
                     continue;
                 }
 
@@ -215,6 +200,7 @@ impl WarmAcpClient {
             current_model: Arc::new(Mutex::new(String::new())),
             current_effort: Arc::new(Mutex::new(ReasoningEffort::Low)),
             supports_sys_prompt_append: false,
+            stderr,
         };
 
         let init = client
@@ -227,7 +213,11 @@ impl WarmAcpClient {
                 }),
                 Duration::from_secs(15),
             )
-            .await?;
+            .await;
+        let init = match init {
+            Ok(init) => init,
+            Err(err) => return Err(client.stderr.annotate(err).await),
+        };
 
         client.supports_sys_prompt_append = init
             .pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append")
@@ -235,14 +225,17 @@ impl WarmAcpClient {
             .unwrap_or(false);
 
         if matches!(kind, ProviderKind::Antigravity) {
-            client
+            let auth = client
                 .request(
                     "authenticate",
                     json!({ "methodId": "oauth-personal" }),
                     Duration::from_secs(15),
                 )
                 .await
-                .context("Antigravity ACP authenticate failed — run `agy login`")?;
+                .context("Antigravity ACP authenticate failed — run `agy login`");
+            if let Err(err) = auth {
+                return Err(client.stderr.annotate(err).await);
+            }
         }
 
         Ok(client)
@@ -511,6 +504,17 @@ impl WarmAcpClient {
     }
 
     pub async fn send_turn(
+        &self,
+        req: &TurnRequest,
+        delta_tx: Option<mpsc::UnboundedSender<TurnDelta>>,
+    ) -> Result<TurnResponse> {
+        match self.turn(req, delta_tx).await {
+            Ok(response) => Ok(response),
+            Err(err) => Err(self.stderr.annotate(err).await),
+        }
+    }
+
+    async fn turn(
         &self,
         req: &TurnRequest,
         delta_tx: Option<mpsc::UnboundedSender<TurnDelta>>,
@@ -844,6 +848,28 @@ impl WarmAcpClient {
     }
 }
 
+/// Rejects permission requests so the agent never runs shell or file tools itself, and reports
+/// every other method as unknown.
+fn server_request_reply(msg: &Value) -> Value {
+    let id = &msg["id"];
+    if msg["method"] != "session/request_permission" {
+        return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } });
+    }
+    let reject_option = msg
+        .pointer("/params/options")
+        .and_then(|o| o.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|opt| opt.get("kind").and_then(|k| k.as_str()) == Some("reject_once"))
+                .and_then(|opt| opt.get("optionId").and_then(|v| v.as_str()))
+        });
+    let outcome = match reject_option {
+        Some(option) => json!({ "outcome": "selected", "optionId": option }),
+        None => json!({ "outcome": "cancelled" }),
+    };
+    json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } })
+}
+
 fn is_session_busy_or_cancelling(err: &anyhow::Error) -> bool {
     let msg = format!("{err:#}").to_ascii_lowercase();
     msg.contains("being cancelled")
@@ -875,5 +901,20 @@ fn infer_effort_from_model(model: &str) -> Option<ReasoningEffort> {
         Some(ReasoningEffort::Low)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_every_server_request() {
+        let unknown = server_request_reply(&json!({ "id": "a", "method": "fs/read_text_file" }));
+        assert_eq!(unknown["error"]["code"], -32601);
+        assert_eq!(unknown["id"], "a");
+        let permission = server_request_reply(&json!({ "id": 2, "method": "session/request_permission",
+            "params": { "options": [{ "kind": "reject_once", "optionId": "no" }] } }));
+        assert_eq!(permission["result"]["outcome"]["optionId"], "no");
     }
 }

@@ -13,6 +13,8 @@ pub enum ProviderKind {
     Grok,
     Kiro,
     Pi,
+    #[serde(rename = "novacode")]
+    NovaCode,
     OpenAiByok,
     AnthropicByok,
     GeminiByok,
@@ -29,6 +31,7 @@ impl ProviderKind {
             ProviderKind::Grok,
             ProviderKind::Kiro,
             ProviderKind::Pi,
+            ProviderKind::NovaCode,
         ]
     }
 
@@ -42,6 +45,7 @@ impl ProviderKind {
             ProviderKind::Grok,
             ProviderKind::Kiro,
             ProviderKind::Pi,
+            ProviderKind::NovaCode,
             ProviderKind::OpenAiByok,
             ProviderKind::AnthropicByok,
             ProviderKind::GeminiByok,
@@ -58,6 +62,7 @@ impl ProviderKind {
             ProviderKind::Grok => "grok",
             ProviderKind::Kiro => "kiro",
             ProviderKind::Pi => "pi",
+            ProviderKind::NovaCode => "novacode",
             ProviderKind::OpenAiByok => "openai-byok",
             ProviderKind::AnthropicByok => "anthropic-byok",
             ProviderKind::GeminiByok => "gemini-byok",
@@ -74,6 +79,7 @@ impl ProviderKind {
             ProviderKind::Grok => "Grok",
             ProviderKind::Kiro => "Kiro",
             ProviderKind::Pi => "Pi",
+            ProviderKind::NovaCode => "NovaCode",
             ProviderKind::OpenAiByok => "OpenAI (BYOK)",
             ProviderKind::AnthropicByok => "Anthropic (BYOK)",
             ProviderKind::GeminiByok => "Gemini (BYOK)",
@@ -90,6 +96,7 @@ impl ProviderKind {
             ProviderKind::Grok => "Grok",
             ProviderKind::Kiro => "Kiro",
             ProviderKind::Pi => "Pi",
+            ProviderKind::NovaCode => "NovaCode",
             ProviderKind::OpenAiByok => "OpenAI",
             ProviderKind::AnthropicByok => "Anthropic",
             ProviderKind::GeminiByok => "Gemini",
@@ -106,6 +113,7 @@ impl ProviderKind {
             "grok" => Some(ProviderKind::Grok),
             "kiro" => Some(ProviderKind::Kiro),
             "pi" => Some(ProviderKind::Pi),
+            "novacode" | "nova" => Some(ProviderKind::NovaCode),
             "openai" | "openai-byok" => Some(ProviderKind::OpenAiByok),
             "anthropic" | "anthropic-byok" => Some(ProviderKind::AnthropicByok),
             "gemini" | "gemini-byok" => Some(ProviderKind::GeminiByok),
@@ -589,6 +597,22 @@ fn find_handy_q8_nemotron() -> Option<String> {
     None
 }
 
+/// `load` falls back to defaults when the file does not parse (e.g. a provider added by a newer
+/// version), so keep the original before a save replaces it.
+fn back_up_unreadable(path: &std::path::Path) -> Result<()> {
+    let Ok(raw) = std::fs::read(path) else { return Ok(()) };
+    if serde_json::from_slice::<AppConfig>(&raw).is_ok() {
+        return Ok(());
+    }
+    let backup = (0..)
+        .map(|n| path.with_extension(format!("json.unreadable-{n}")))
+        .find(|p| !p.exists())
+        .expect("unbounded range");
+    std::fs::copy(path, &backup)
+        .with_context(|| format!("failed to back up unreadable config to {}", backup.display()))?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ByokConfig {
     #[serde(default)]
@@ -874,6 +898,7 @@ impl AppConfig {
                 .with_context(|| format!("failed to create config dir {}", parent.display()))?;
         }
         let body = serde_json::to_string_pretty(self)?;
+        back_up_unreadable(&path)?;
         std::fs::write(&path, body)
             .with_context(|| format!("failed to write config {}", path.display()))?;
         Ok(())
@@ -919,6 +944,22 @@ impl AppConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn backs_up_an_unreadable_config_and_names_novacode() {
+        assert_eq!(serde_json::to_string(&ProviderKind::NovaCode).unwrap(), "\"novacode\"");
+        let dir = std::env::temp_dir().join(format!("nova-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"provider":"from-the-future"}"#).unwrap();
+        super::back_up_unreadable(&path).unwrap();
+        let backup = dir.join("config.json.unreadable-0");
+        assert_eq!(std::fs::read(&backup).unwrap(), std::fs::read(&path).unwrap());
+        std::fs::write(&path, serde_json::to_string(&AppConfig::default()).unwrap()).unwrap();
+        super::back_up_unreadable(&path).unwrap();
+        assert!(!dir.join("config.json.unreadable-1").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     use super::*;
 
     #[test]

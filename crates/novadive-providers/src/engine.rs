@@ -3,6 +3,7 @@ use crate::byok::WarmByokClient;
 use crate::claude_stream::WarmClaudeClient;
 use crate::cli_runners::{run_cli_turn_with_opts, CliTurnOptions};
 use crate::codex_app::WarmCodexClient;
+use crate::nova::WarmNovaClient;
 use crate::readiness::{ReadinessCache, ReadinessKey};
 use crate::types::{ProviderCapabilities, TurnDelta, TurnRequest, TurnResponse};
 use anyhow::Result;
@@ -23,6 +24,7 @@ pub struct ProviderEngine {
     warm_codex: Arc<Mutex<HashMap<Option<uuid::Uuid>, Arc<WarmCodexClient>>>>,
     warm_claude: Arc<Mutex<HashMap<Option<uuid::Uuid>, Arc<WarmClaudeClient>>>>,
     warm_byok: Arc<WarmByokClient>,
+    warm_nova: Arc<Mutex<Option<Arc<WarmNovaClient>>>>,
     grok_sessions: Arc<Mutex<HashMap<Option<uuid::Uuid>, String>>>,
     cli_cancel: Arc<Notify>,
     readiness: ReadinessCache,
@@ -43,6 +45,7 @@ impl Default for ProviderEngine {
             warm_codex: Arc::new(Mutex::new(HashMap::new())),
             warm_claude: Arc::new(Mutex::new(HashMap::new())),
             warm_byok: Arc::new(WarmByokClient::new()),
+            warm_nova: Arc::new(Mutex::new(None)),
             grok_sessions: Arc::new(Mutex::new(HashMap::new())),
             cli_cancel: Arc::new(Notify::new()),
             readiness: ReadinessCache::new(),
@@ -78,6 +81,7 @@ impl ProviderEngine {
             warm_codex: self.warm_codex.clone(),
             warm_claude: self.warm_claude.clone(),
             warm_byok: self.warm_byok.clone(),
+            warm_nova: self.warm_nova.clone(),
             grok_sessions: self.grok_sessions.clone(),
             cli_cancel: self.cli_cancel.clone(),
             readiness: self.readiness.clone(),
@@ -126,6 +130,7 @@ impl ProviderEngine {
             ProviderKind::Kiro => Some("Starting Kiro CLI…"),
             ProviderKind::Grok => Some("Starting Grok CLI…"),
             ProviderKind::Pi => Some("Starting Pi CLI…"),
+            ProviderKind::NovaCode => Some("Starting NovaCode…"),
             ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok => None,
         }
     }
@@ -144,6 +149,13 @@ impl ProviderEngine {
         }
         if matches!(kind, ProviderKind::Claude) {
             return self.warm_claude.lock().await.contains_key(&self.account);
+        }
+        if matches!(kind, ProviderKind::NovaCode) {
+            let client = self.warm_nova.lock().await.clone();
+            return match client {
+                Some(c) => c.is_warm().await,
+                None => false,
+            };
         }
         if is_acp_provider(kind) {
             let guard = self.warm_acp.lock().await;
@@ -272,6 +284,15 @@ impl ProviderEngine {
         self.readiness
             .check_coalesced(key, ttl, || async move {
                 let started = Instant::now();
+                // Nova keeps every turn in history and takes up to a minute to boot, so a booted
+                // process is the check; it runs under its own startup timeout.
+                if matches!(kind_owned, ProviderKind::NovaCode) {
+                    return engine
+                        .prewarm_nova(&model_owned)
+                        .await
+                        .map(|()| started.elapsed().as_millis() as u64)
+                        .map_err(|e| format!("{e:#}"));
+                }
                 let probe = TurnRequest {
                     model: model_owned.clone(),
                     effort,
@@ -324,6 +345,10 @@ impl ProviderEngine {
             self.grok_sessions.lock().await.remove(&self.account);
             return;
         }
+        if matches!(kind, ProviderKind::NovaCode) {
+            self.shutdown_nova().await;
+            return;
+        }
         if let Some(client) = self.warm_acp.lock().await.remove(&(kind.clone(), self.account)) {
             client.shutdown().await;
         }
@@ -344,6 +369,10 @@ impl ProviderEngine {
         system_prompt: &str,
     ) -> Result<()> {
         let cold = !self.is_cli_warm(&kind).await;
+        if matches!(kind, ProviderKind::NovaCode) {
+            let _boot = cold.then(|| self.begin_startup_status(kind.clone(), "Starting NovaCode…"));
+            return self.prewarm_nova(model).await;
+        }
         let _boot = if cold {
             Self::cli_startup_label(&kind).map(|lbl| self.begin_startup_status(kind.clone(), lbl))
         } else {
@@ -378,6 +407,8 @@ impl ProviderEngine {
         }
         if is_acp_provider(&kind) {
             let _ = self.get_or_connect_acp(kind).await?;
+        } else if matches!(kind, ProviderKind::NovaCode) {
+            self.prewarm_nova("default").await?;
         }
         Ok(())
     }
@@ -421,20 +452,30 @@ impl ProviderEngine {
             return self.warm_byok.send_turn(kind, byok, req, delta_tx).await;
         }
 
+        if matches!(kind, ProviderKind::NovaCode) {
+            let client = self.get_or_create_nova().await?;
+            let _boot = (!client.is_warm().await)
+                .then(|| self.begin_startup_status(kind.clone(), "Starting NovaCode…"));
+            // No replay and no one-shot fallback: see `may_replay`.
+            return client.send_turn(req, delta_tx, &self.cli_cancel).await;
+        }
+
         // Persistent warm `codex app-server` thread (5-10x faster than cold `codex exec`,
         // preserves OpenAI prompt KV-cache, streams live deltas, and supports `turn/interrupt`).
         // Cleanly falls back to `codex exec` if the installed/mock CLI lacks `app-server`.
         if matches!(kind, ProviderKind::Codex) {
             match self.get_or_connect_codex().await {
-                Ok(client) => match client.send_turn(req, delta_tx.clone()).await {
-                    Ok(resp) => return Ok(resp),
-                    Err(first_err) => {
+                Ok(client) => match watched(&delta_tx, |tx| client.send_turn(req, tx)).await {
+                    (Ok(resp), _) => return Ok(resp),
+                    (Err(first_err), emitted) => {
                         if !client.is_alive().await {
                             self.warm_codex.lock().await.remove(&self.account);
-                            if let Ok(fresh) = self.get_or_connect_codex().await {
-                                let mut retry_req = req.clone();
-                                retry_req.new_session = true;
-                                return fresh.send_turn(&retry_req, delta_tx).await;
+                            if may_replay(&first_err, emitted) {
+                                if let Ok(fresh) = self.get_or_connect_codex().await {
+                                    let mut retry_req = req.clone();
+                                    retry_req.new_session = true;
+                                    return fresh.send_turn(&retry_req, delta_tx).await;
+                                }
                             }
                         }
                         return Err(first_err);
@@ -464,9 +505,13 @@ impl ProviderEngine {
         // Falls back cleanly to one-shot `claude -p` if stream-json is unsupported.
         if matches!(kind, ProviderKind::Claude) {
             if let Ok(client) = self.get_or_create_claude().await {
-                match client.send_turn(req, delta_tx.clone()).await {
-                    Ok(resp) => return Ok(resp),
-                    Err(err) => {
+                match watched(&delta_tx, |tx| client.send_turn(req, tx)).await {
+                    (Ok(resp), _) => return Ok(resp),
+                    (Err(err), emitted) => {
+                        // One-shot cannot take screenshots, so keep the real error.
+                        if !may_replay(&err, emitted) || !req.images.is_empty() {
+                            return Err(err);
+                        }
                         tracing::warn!(
                             "Warm Claude stream-json failed ({err:#}); falling back to one-shot claude -p"
                         );
@@ -489,23 +534,20 @@ impl ProviderEngine {
         // Primary ACP providers keep a warm persistent process + session
         if is_acp_provider(kind) {
             match self.get_or_connect_acp(kind.clone()).await {
-                Ok(client) => match client.send_turn(req, delta_tx.clone()).await {
-                    Ok(resp) => return Ok(resp),
-                    Err(first_err) => {
+                Ok(client) => match watched(&delta_tx, |tx| client.send_turn(req, tx)).await {
+                    (Ok(resp), _) => return Ok(resp),
+                    (Err(first_err), emitted) => {
                         if !client.is_alive().await {
                             self.warm_acp
                                 .lock()
                                 .await
                                 .remove(&(kind.clone(), self.account));
-                            // An expired prompt already consumed its time budget. Replaying it
-                            // with a fresh session hides the delay and loses the user's context.
-                            if first_err.to_string().contains("timed out") {
-                                return Err(first_err);
-                            }
-                            if let Ok(fresh) = self.get_or_connect_acp(kind.clone()).await {
-                                let mut retry_req = req.clone();
-                                retry_req.new_session = true;
-                                return fresh.send_turn(&retry_req, delta_tx).await;
+                            if may_replay(&first_err, emitted) {
+                                if let Ok(fresh) = self.get_or_connect_acp(kind.clone()).await {
+                                    let mut retry_req = req.clone();
+                                    retry_req.new_session = true;
+                                    return fresh.send_turn(&retry_req, delta_tx).await;
+                                }
                             }
                         }
                         return Err(first_err);
@@ -532,18 +574,20 @@ impl ProviderEngine {
                     (guard.get(&self.account).cloned().unwrap(), true)
                 }
             };
-            let res = run_cli_turn_with_opts(
-                kind,
-                self.account,
-                req,
-                delta_tx.clone(),
-                CliTurnOptions {
-                    resume_session: Some((sid, is_resume)),
-                    cancel_notify: Some(self.cli_cancel.clone()),
-                },
-            )
+            let (res, emitted) = watched(&delta_tx, |tx| {
+                run_cli_turn_with_opts(
+                    kind,
+                    self.account,
+                    req,
+                    tx,
+                    CliTurnOptions {
+                        resume_session: Some((sid, is_resume)),
+                        cancel_notify: Some(self.cli_cancel.clone()),
+                    },
+                )
+            })
             .await;
-            if res.is_err() && is_resume {
+            if is_resume && res.as_ref().is_err_and(|e| may_replay(e, emitted)) {
                 // If resume failed (e.g. session pruned), start a fresh Grok session cleanly
                 let fresh = uuid::Uuid::new_v4().to_string();
                 self.grok_sessions
@@ -626,7 +670,31 @@ impl ProviderEngine {
         for (_, client) in clguard.drain() {
             client.shutdown().await;
         }
+        drop(clguard);
+        // Cancel first: a turn in flight holds the Nova process.
         self.cli_cancel.notify_waiters();
+        self.shutdown_nova().await;
+    }
+
+    async fn get_or_create_nova(&self) -> Result<Arc<WarmNovaClient>> {
+        let mut guard = self.warm_nova.lock().await;
+        if let Some(client) = guard.as_ref() {
+            return Ok(Arc::clone(client));
+        }
+        let client = Arc::new(WarmNovaClient::new()?);
+        *guard = Some(Arc::clone(&client));
+        Ok(client)
+    }
+
+    async fn prewarm_nova(&self, model: &str) -> Result<()> {
+        self.get_or_create_nova().await?.prewarm(model.trim()).await
+    }
+
+    async fn shutdown_nova(&self) {
+        let client = self.warm_nova.lock().await.take();
+        if let Some(client) = client {
+            client.shutdown().await;
+        }
     }
 
     async fn get_or_connect_codex(&self) -> Result<Arc<WarmCodexClient>> {
@@ -693,6 +761,42 @@ impl ProviderEngine {
     }
 }
 
+/// Runs one attempt and reports whether any delta reached the caller.
+async fn watched<F, Fut>(
+    delta_tx: &Option<mpsc::UnboundedSender<TurnDelta>>,
+    attempt: F,
+) -> (Result<TurnResponse>, bool)
+where
+    F: FnOnce(Option<mpsc::UnboundedSender<TurnDelta>>) -> Fut,
+    Fut: std::future::Future<Output = Result<TurnResponse>>,
+{
+    let Some(out) = delta_tx else {
+        return (attempt(None).await, false);
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let relay = async {
+        let mut emitted = false;
+        while let Some(delta) = rx.recv().await {
+            emitted = true;
+            let _ = out.send(delta);
+        }
+        emitted
+    };
+    tokio::join!(attempt(Some(tx)), relay)
+}
+
+/// Actions run as deltas stream in, so a request that showed output or timed out may already have
+/// acted. Sending it again could do those actions twice.
+fn may_replay(err: &anyhow::Error, emitted: bool) -> bool {
+    // The appended stderr tail is a log, not the failure.
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    let msg = msg.split("\nstderr: ").next().unwrap_or_default();
+    !emitted
+        && !["timed out", "took more than", "deadline has elapsed", "in time", "did not close"]
+            .iter()
+            .any(|timeout| msg.contains(timeout))
+}
+
 fn is_acp_provider(kind: &ProviderKind) -> bool {
     matches!(
         kind,
@@ -707,6 +811,24 @@ fn is_acp_provider(kind: &ProviderKind) -> bool {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn never_replays_after_output_or_a_timeout() {
+        assert!(may_replay(&anyhow::anyhow!("process exited"), false));
+        assert!(!may_replay(&anyhow::anyhow!("process exited"), true));
+        for slow in ["ACP request 'session/prompt' timed out after 45s", "Claude took more than 45 seconds to respond"] {
+            assert!(!may_replay(&anyhow::anyhow!(slow), false), "{slow}");
+        }
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (res, emitted) = watched(&Some(tx), |tx| async move {
+            let _ = tx.unwrap().send(TurnDelta::Text("click".into()));
+            Err(anyhow::anyhow!("process exited"))
+        })
+        .await;
+        assert!(res.is_err() && emitted);
+        assert!(rx.try_recv().is_ok(), "deltas still reach the caller");
+    }
 
     #[test]
     fn exposes_cli_startup_labels_and_raii_notifications() {

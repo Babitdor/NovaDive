@@ -38,6 +38,7 @@ fn guide(kind: &ProviderKind) -> Option<&'static str> {
         Kiro => "https://kiro.dev/docs/cli/",
         Grok => "https://docs.x.ai/",
         Pi => "https://pi.dev/",
+        NovaCode => "https://github.com/Babitdor/NovaCode",
         _ => return None,
     })
 }
@@ -98,7 +99,7 @@ async fn install_package(id: &str) -> Result<()> {
         AppCatalog::open_url("https://apps.microsoft.com/detail/9nblggh4nns1")?;
         anyhow::bail!("Get App Installer from Microsoft, then retry.");
     };
-    let status = tokio::process::Command::new(path)
+    let install = tokio::process::Command::new(path)
         .args([
             "install",
             "--exact",
@@ -112,8 +113,11 @@ async fn install_package(id: &str) -> Result<()> {
             "--accept-package-agreements",
         ])
         .creation_flags(0x08000000)
-        .status()
+        .kill_on_drop(true)
+        .status();
+    let status = tokio::time::timeout(std::time::Duration::from_secs(10 * 60), install)
         .await
+        .map_err(|_| anyhow::anyhow!("WinGet install of {id} timed out. Retry."))?
         .context("Windows Package Manager could not start")?;
     ensure!(
         status.success() || already_installed(status.code()),
@@ -281,8 +285,8 @@ fn account_script_passes_arguments_and_reports_the_exit_code() {
 
 fn auth_args(kind: &ProviderKind, logout: bool) -> Result<Vec<&'static str>> {
     ensure!(!kind.is_byok(), "Use API settings for this provider.");
-    // Pi uses interactive /login and /logout commands inside its terminal.
-    if *kind == ProviderKind::Pi { return Ok(vec![]); }
+    // Pi and NovaCode are configured from inside their own terminal UI.
+    if matches!(kind, ProviderKind::Pi | ProviderKind::NovaCode) { return Ok(vec![]); }
     let mut args: Vec<_> = login_command_for_provider(kind).split_whitespace().skip(1).collect();
     ensure!(args.last() == Some(&"login"), "Unsupported authentication command.");
     if logout { *args.last_mut().unwrap() = "logout"; }

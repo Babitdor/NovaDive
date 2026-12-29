@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "novadive-agent"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "novadive-app"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1420,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "novadive-core"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "novadive-cursor"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1465,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "novadive-providers"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "novadive-uia"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "novadive-voice"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "anyhow",
  "cpal",

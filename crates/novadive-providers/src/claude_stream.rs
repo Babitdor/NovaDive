@@ -1,4 +1,4 @@
-use crate::discovery::{account_env, command_for_provider, resolve_executable, spawn_cli_command};
+use crate::discovery::{account_env, command_for_provider, resolve_executable, spawn_cli_command, StderrTail};
 use crate::types::{ChatImage, TurnDelta, TurnRequest, TurnResponse};
 use anyhow::{anyhow, Context, Result};
 use novadive_core::{ProviderKind, ReasoningEffort};
@@ -44,6 +44,7 @@ struct LiveClaudeProcess {
     child: Arc<Mutex<Option<Child>>>,
     turns_sent: usize,
     last_system_prompt: String,
+    stderr: StderrTail,
 }
 
 impl LiveClaudeProcess {
@@ -64,7 +65,7 @@ impl LiveClaudeProcess {
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         if use_env {
             cmd.env_clear()
                 .envs(account_env(&ProviderKind::Claude, account)?);
@@ -77,6 +78,7 @@ impl LiveClaudeProcess {
             .with_context(|| format!("failed to spawn {} stream-json", exe.display()))?;
         let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         let stdout = child.stdout.take().unwrap();
+        let stderr = StderrTail::new(child.stderr.take().unwrap());
         let active_turn: Arc<Mutex<Option<ActiveClaudeTurn>>> = Arc::new(Mutex::new(None));
         let active_bg = Arc::clone(&active_turn);
 
@@ -146,6 +148,7 @@ impl LiveClaudeProcess {
             child: Arc::new(Mutex::new(Some(child))),
             turns_sent: 0,
             last_system_prompt: String::new(),
+            stderr,
         })
     }
 
@@ -322,7 +325,7 @@ impl WarmClaudeClient {
             proc.active_turn.lock().await.take();
             let _ = collector.await;
             proc.shutdown().await;
-            return Err(err);
+            return Err(proc.stderr.annotate(err).await);
         }
 
         let wait_res = tokio::time::timeout(Duration::from_secs(45), done_rx).await;
@@ -332,13 +335,13 @@ impl WarmClaudeClient {
                 proc.active_turn.lock().await.take();
                 let _ = collector.await;
                 proc.shutdown().await;
-                return Err(anyhow!("Claude stream-json turn channel closed"));
+                return Err(proc.stderr.annotate(anyhow!("Claude stream-json turn channel closed")).await);
             }
             Err(_) => {
                 proc.active_turn.lock().await.take();
                 let _ = collector.await;
                 proc.shutdown().await;
-                return Err(anyhow!("Claude took more than 45 seconds to respond"));
+                return Err(proc.stderr.annotate(anyhow!("Claude took more than 45 seconds to respond")).await);
             }
         };
 
@@ -358,7 +361,7 @@ impl WarmClaudeClient {
             } else {
                 "Claude returned an error result".into()
             };
-            return Err(anyhow!("Claude error: {msg}"));
+            return Err(proc.stderr.annotate(anyhow!("Claude error: {msg}")).await);
         }
 
         if let Some(turn) = self.history.lock().await.last_mut() {

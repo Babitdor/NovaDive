@@ -18,6 +18,10 @@ pub fn installed_path() -> Result<PathBuf> {
         .context("Move NovaDive to Applications to install updates")
 }
 
+pub fn installed_copy() -> bool {
+    installed_path().is_ok()
+}
+
 pub fn updates_dir() -> Result<PathBuf> {
     Ok(novadive_core::paths::app_local_dir()
         .context("Missing home folder")?

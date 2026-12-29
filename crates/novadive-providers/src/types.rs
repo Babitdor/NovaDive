@@ -88,7 +88,7 @@ impl ProviderCapabilities {
                 supports_sidecar_compaction: true,
                 supports_persistent_session: true,
             },
-            ProviderKind::Codex | ProviderKind::Claude => Self {
+            ProviderKind::Codex | ProviderKind::Claude | ProviderKind::NovaCode => Self {
                 supports_streaming_actions: true,
                 supports_sidecar_compaction: false,
                 supports_persistent_session: true,

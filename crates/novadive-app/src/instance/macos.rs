@@ -52,6 +52,11 @@ impl Instance {
         self.lock.lock().is_some() && std::fs::remove_file(&self.request).is_ok()
     }
 
+    /// Only Windows setup asks a running copy to quit.
+    pub fn quit_requested(&self) -> bool {
+        false
+    }
+
     /// Lets the next launch start normally. Call before restarting for an update.
     pub fn release(&self) {
         self.lock.lock().take();

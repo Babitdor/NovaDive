@@ -61,6 +61,26 @@ pub fn configure(cfg: &mut VoiceConfig, dir: &Path, model: SpeechModel) {
     cfg.vad_model_path = dir.join("silero_vad.onnx").to_string_lossy().into_owned();
 }
 
+/// A wheel is deleted after unpacking, so this records its hash and the libraries it produced.
+fn marker(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.ok"))
+}
+
+/// Whether an earlier attempt already finished this file, so a retry can skip it.
+fn present(dir: &Path, name: &str, hash: &str) -> bool {
+    if !name.ends_with(".whl") {
+        return crate::updates::verify_file(&dir.join(name), hash).is_ok();
+    }
+    let Ok(marker) = std::fs::read_to_string(marker(dir, name)) else { return false };
+    let mut lines = marker.lines();
+    lines.next() == Some(hash) && lines.all(|library| dir.join(library).is_file())
+}
+
+async fn already_downloaded(dir: &Path, name: &'static str, hash: &'static str) -> Result<bool> {
+    let dir = dir.to_owned();
+    Ok(tokio::task::spawn_blocking(move || present(&dir, name, hash)).await?)
+}
+
 /// Fast one-click download of just the pinned speech model
 /// when transcribe.cpp and Silero VAD are already available on this machine.
 pub async fn download_model(model: SpeechModel, mut progress: impl FnMut(u8)) -> Result<PathBuf> {
@@ -69,6 +89,9 @@ pub async fn download_model(model: SpeechModel, mut progress: impl FnMut(u8)) ->
     let (name, url, size, hash) = model_file(model);
     let stage = dir.join(format!("{name}.part"));
     let dest = dir.join(name);
+    if already_downloaded(&dir, name, hash).await? {
+        return Ok(dest);
+    }
 
     let client = reqwest::Client::builder()
         .https_only(true)
@@ -114,17 +137,21 @@ fn library_name(name: &str) -> Option<&str> {
     (name == TRANSCRIBE_LIB || (name.starts_with("libggml") && name.ends_with(".dylib"))).then_some(name)
 }
 
-fn unpack(archive: &Path, root: &Path) -> Result<()> {
+/// Returns the names of the libraries it wrote.
+fn unpack(archive: &Path, root: &Path) -> Result<Vec<String>> {
+    let mut written = Vec::new();
     let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)?;
     for i in 0..zip.len() {
         let mut file = zip.by_index(i)?;
         let Some(path) = file.enclosed_name() else { continue };
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
         if let Some(name) = library_name(name) {
-            std::io::copy(&mut file, &mut std::fs::File::create(root.join(name))?)?;
+            let name = name.to_owned();
+            std::io::copy(&mut file, &mut std::fs::File::create(root.join(&name))?)?;
+            written.push(name);
         }
     }
-    Ok(())
+    Ok(written)
 }
 
 pub async fn download(dir: &Path, model: SpeechModel, mut progress: impl FnMut(u8)) -> Result<()> {
@@ -139,6 +166,10 @@ pub async fn download(dir: &Path, model: SpeechModel, mut progress: impl FnMut(u
     for (name, url, size, hash) in files {
         let stage = dir.join(format!("{name}.part"));
         let dest = dir.join(name);
+        if already_downloaded(dir, name, hash).await? {
+            received += size;
+            continue;
+        }
         let mut response = client.get(url).send().await?.error_for_status()?;
         let mut file = tokio::fs::File::create(&stage).await?;
         let mut digest = Sha256::new();
@@ -157,7 +188,9 @@ pub async fn download(dir: &Path, model: SpeechModel, mut progress: impl FnMut(u
             "Could not verify {name}. Retry the download.");
         if name.ends_with(".whl") {
             let (source, root) = (stage.clone(), dir.to_owned());
-            tokio::task::spawn_blocking(move || unpack(&source, &root)).await??;
+            let _ = tokio::fs::remove_file(marker(dir, name)).await;
+            let written = tokio::task::spawn_blocking(move || unpack(&source, &root)).await??;
+            tokio::fs::write(marker(dir, name), format!("{hash}\n{}", written.join("\n"))).await?;
             tokio::fs::remove_file(stage).await?;
         } else {
             tokio::fs::rename(stage, dest).await?;
@@ -200,6 +233,26 @@ fn verify_existing_pack() -> Result<()> {
     let model = SpeechModel::ALL.into_iter().find(|m| path.join(m.file_name()).is_file())
         .context("No speech model in BUA_DIVE_TEST_PACK")?;
     check_pack(&path, model)
+}
+
+#[test]
+fn retry_skips_only_complete_files() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("novadive-retry-{}", std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let hash = format!("{:x}", Sha256::digest(b"model"));
+    assert!(!present(&dir, "a.gguf", &hash));
+    std::fs::write(dir.join("a.gguf"), b"mod")?;
+    assert!(!present(&dir, "a.gguf", &hash));
+    std::fs::write(dir.join("a.gguf"), b"model")?;
+    assert!(present(&dir, "a.gguf", &hash));
+
+    std::fs::write(marker(&dir, "b.whl"), "h\nb.dll")?;
+    assert!(!present(&dir, "b.whl", "h"), "an unpacked library is missing");
+    std::fs::write(dir.join("b.dll"), b"x")?;
+    assert!(present(&dir, "b.whl", "h"));
+    assert!(!present(&dir, "b.whl", "newer pin"));
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }
 
 #[test]

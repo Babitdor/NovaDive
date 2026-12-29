@@ -1,4 +1,4 @@
-use crate::discovery::{account_env, command_for_provider, resolve_executable, spawn_cli_command};
+use crate::discovery::{account_env, command_for_provider, resolve_executable, spawn_cli_command, StderrTail};
 use crate::types::{ChatImage, TurnDelta, TurnRequest, TurnResponse};
 use anyhow::{anyhow, Context, Result};
 use novadive_core::{ProviderKind, ReasoningEffort};
@@ -53,6 +53,7 @@ pub struct WarmCodexClient {
     active_effort: Arc<Mutex<ReasoningEffort>>,
     active_system_prompt: Arc<Mutex<String>>,
     standby_thread: Arc<Mutex<Option<StandbyThread>>>,
+    stderr: StderrTail,
 }
 
 impl WarmCodexClient {
@@ -93,7 +94,7 @@ impl WarmCodexClient {
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
@@ -102,6 +103,7 @@ impl WarmCodexClient {
             .with_context(|| format!("failed to spawn {} app-server", exe.display()))?;
         let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         let stdout = child.stdout.take().unwrap();
+        let stderr = StderrTail::new(child.stderr.take().unwrap());
 
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -314,9 +316,10 @@ impl WarmCodexClient {
             active_effort: Arc::new(Mutex::new(ReasoningEffort::Low)),
             active_system_prompt: Arc::new(Mutex::new(String::new())),
             standby_thread: Arc::new(Mutex::new(None)),
+            stderr,
         };
 
-        client
+        let init = client
             .request(
                 "initialize",
                 json!({
@@ -328,7 +331,10 @@ impl WarmCodexClient {
                 Duration::from_secs(12),
             )
             .await
-            .context("Codex app-server initialize failed")?;
+            .context("Codex app-server initialize failed");
+        if let Err(err) = init {
+            return Err(client.stderr.annotate(err).await);
+        }
 
         Ok(client)
     }
@@ -486,6 +492,17 @@ impl WarmCodexClient {
         req: &TurnRequest,
         delta_tx: Option<mpsc::UnboundedSender<TurnDelta>>,
     ) -> Result<TurnResponse> {
+        match self.turn(req, delta_tx).await {
+            Ok(response) => Ok(response),
+            Err(err) => Err(self.stderr.annotate(err).await),
+        }
+    }
+
+    async fn turn(
+        &self,
+        req: &TurnRequest,
+        delta_tx: Option<mpsc::UnboundedSender<TurnDelta>>,
+    ) -> Result<TurnResponse> {
         let started = Instant::now();
         let clean_model = normalize_codex_model(&req.model);
 
@@ -610,7 +627,8 @@ impl WarmCodexClient {
                     self.active_turn.lock().await.take();
                     self.turn_done_notify.notify_waiters();
                     let _ = collector.await;
-                    if attempts < 2 {
+                    // A timed out `turn/start` may still be running; sending it again could act twice.
+                    if attempts < 2 && !format!("{err:#}").contains("timed out") {
                         tracing::warn!(
                             "Codex turn/start failed on attempt 1 ({err:#}); rotating to fresh thread"
                         );

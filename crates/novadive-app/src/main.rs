@@ -113,6 +113,9 @@ enum Commands {
     },
     /// Probe internet reachability & latency to distinguish weak Wi-Fi from slow AI providers
     NetCheck,
+    /// Remove the installed app, keeping settings and downloaded models
+    #[cfg(windows)]
+    Uninstall,
     /// Internal: run the out-of-process UIA helper bound to a supervisor job
     UiaHelper,
     /// Internal: run the out-of-process accessible sandbox target window
@@ -220,7 +223,7 @@ fn main() -> Result<()> {
         }
     }
     #[cfg(windows)]
-    if matches!(&cli.command, None | Some(Commands::Gui { .. })) {
+    if matches!(&cli.command, None | Some(Commands::Gui { .. } | Commands::Uninstall)) {
         // Explorer creates a private console for console-subsystem executables.
         // Keep CLI output and any terminal the user actually launched from.
         use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
@@ -312,6 +315,12 @@ fn main() -> Result<()> {
             }
             Ok(())
         }),
+        #[cfg(windows)]
+        Commands::Uninstall => {
+            let result = package::uninstall();
+            if let Err(e) = &result { package::report_error(e); }
+            result
+        }
         Commands::UiaHelper => rt.block_on(novadive_uia::run_uia_helper_stdio()),
         Commands::SandboxWindow { state_file } => run_sandbox_window_process(Path::new(&state_file)),
         Commands::Mcp { http } => match http {
@@ -403,6 +412,9 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
     let Some(instance) = instance::claim(&AppConfig::config_path()).map(Arc::new) else {
         return Ok(());
     };
+    updates::remove_stale_downloads();
+    #[cfg(windows)]
+    package::register_installed();
     // Both calls show the system prompt once. The timeline reports a missing permission.
     #[cfg(target_os = "macos")]
     {

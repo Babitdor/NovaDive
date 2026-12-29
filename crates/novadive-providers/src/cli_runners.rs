@@ -1,4 +1,4 @@
-use crate::discovery::{account_env, command_for_provider, resolve_executable, spawn_cli_command};
+use crate::discovery::{account_env, command_for_provider, resolve_executable, spawn_cli_command, StderrTail};
 use crate::types::{TurnDelta, TurnRequest, TurnResponse};
 use anyhow::{anyhow, Context, Result};
 use novadive_core::{ByokConfig, ProviderKind};
@@ -73,6 +73,7 @@ pub async fn run_cli_turn_with_opts(
             }
         }
     }
+    let note = screenshot_note(kind, req.images.len(), image_paths.len())?;
 
     let mut args: Vec<String> = Vec::new();
     match kind {
@@ -122,6 +123,10 @@ pub async fn run_cli_turn_with_opts(
                 args.push("--model".into());
                 args.push(req.model.clone());
             }
+            for p in &image_paths {
+                args.push("--file".into());
+                args.push(p.to_string_lossy().to_string());
+            }
         }
         ProviderKind::Cursor => {
             args.extend(["-p".into(), "--output-format".into(), "text".into()]);
@@ -141,7 +146,7 @@ pub async fn run_cli_turn_with_opts(
                 &combined_prompt
             };
             let prompt_file = workdir.join("task.txt");
-            std::fs::write(&prompt_file, prompt_body)?;
+            std::fs::write(&prompt_file, format!("{prompt_body}{note}"))?;
             args.extend([
                 "--tools".into(),
                 "".into(),
@@ -193,14 +198,15 @@ pub async fn run_cli_turn_with_opts(
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
 
     let mut child = cmd.spawn().with_context(|| format!("spawn {} failed", exe.display()))?;
+    let stderr = StderrTail::new(child.stderr.take().unwrap());
     if let Some(mut stdin) = child.stdin.take() {
         if !matches!(kind, ProviderKind::Grok) {
-            tokio::time::timeout(Duration::from_secs(10), stdin.write_all(combined_prompt.as_bytes()))
+            tokio::time::timeout(Duration::from_secs(10), stdin.write_all(format!("{combined_prompt}{note}").as_bytes()))
                 .await.context("Provider did not accept its prompt in time")??;
         }
         let _ = stdin.shutdown().await;
@@ -286,11 +292,19 @@ pub async fn run_cli_turn_with_opts(
 
     // Propagate the timeout before waiting. A stalled CLI used to keep the
     // notch running indefinitely even after the response deadline expired.
-    read_res.context("Provider took more than 45 seconds to respond")??;
+    if let Err(err) = read_res
+        .context("Provider took more than 45 seconds to respond")
+        .and_then(|read| read)
+    {
+        let _ = child.kill().await;
+        return Err(stderr.annotate(err).await);
+    }
     let status = tokio::time::timeout(Duration::from_secs(3), child.wait())
         .await.context("Provider did not close after returning its response")??;
-    anyhow::ensure!(status.success() || !raw_text.trim().is_empty(),
-        "{} exited with {status}. Check sign-in under Settings → Providers.", kind.short_name());
+    if !status.success() && raw_text.trim().is_empty() {
+        let err = anyhow!("{} exited with {status}. Check sign-in under Settings → Providers.", kind.short_name());
+        return Err(stderr.annotate(err).await);
+    }
     Ok(TurnResponse {
         raw_text,
         thoughts,
@@ -298,150 +312,22 @@ pub async fn run_cli_turn_with_opts(
     })
 }
 
-/// Direct BYOK HTTP client (OpenAI, Anthropic, Gemini REST APIs).
-pub async fn run_byok_turn(
-    kind: &ProviderKind,
-    byok: &ByokConfig,
-    req: &TurnRequest,
-) -> Result<TurnResponse> {
-    let started = Instant::now();
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()?;
-
-    let raw_text = match kind {
-        ProviderKind::OpenAiByok => {
-            if byok.openai_api_key.trim().is_empty() {
-                return Err(anyhow!("OpenAI API key is empty — set it in Settings"));
-            }
-            let base = if byok.openai_base_url.trim().is_empty() {
-                "https://api.openai.com/v1"
-            } else {
-                byok.openai_base_url.trim_end_matches('/')
-            };
-            let mut user_parts = vec![json!({ "type": "text", "text": req.prompt })];
-            for img in &req.images {
-                user_parts.push(json!({
-                    "type": "image_url",
-                    "image_url": { "url": format!("data:{};base64,{}", img.mime_type, img.base64_data) }
-                }));
-            }
-            let body = json!({
-                "model": req.model,
-                "messages": [
-                    { "role": "system", "content": req.system_prompt },
-                    { "role": "user", "content": user_parts }
-                ],
-                "temperature": 0.1
-            });
-            let key = byok.openai_api_key.trim();
-            let resp = http
-                .post(format!("{}/chat/completions", base))
-                .bearer_auth(key)
-                .json(&body)
-                .send()
-                .await?;
-            let resp: Value = crate::byok::ensure_success(resp, key).await?.json().await?;
-            resp.pointer("/choices/0/message/content")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string()
-        }
-        ProviderKind::AnthropicByok => {
-            if byok.anthropic_api_key.trim().is_empty() {
-                return Err(anyhow!("Anthropic API key is empty — set it in Settings"));
-            }
-            let base = if byok.anthropic_base_url.trim().is_empty() {
-                "https://api.anthropic.com"
-            } else {
-                byok.anthropic_base_url.trim_end_matches('/')
-            };
-            let endpoint = if base.ends_with("/v1") {
-                format!("{}/messages", base)
-            } else {
-                format!("{}/v1/messages", base)
-            };
-            let mut content = vec![json!({ "type": "text", "text": req.prompt })];
-            for img in &req.images {
-                content.push(json!({
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": img.mime_type,
-                        "data": img.base64_data
-                    }
-                }));
-            }
-            let body = json!({
-                "model": req.model,
-                "max_tokens": 1024,
-                "system": req.system_prompt,
-                "messages": [{ "role": "user", "content": content }]
-            });
-            let key = byok.anthropic_api_key.trim();
-            let resp = http
-                .post(endpoint)
-                .header("x-api-key", key)
-                .header("anthropic-version", "2023-06-01")
-                .json(&body)
-                .send()
-                .await?;
-            let resp: Value = crate::byok::ensure_success(resp, key).await?.json().await?;
-            resp.pointer("/content/0/text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string()
-        }
-        ProviderKind::GeminiByok => {
-            if byok.gemini_api_key.trim().is_empty() {
-                return Err(anyhow!("Gemini API key is empty — set it in Settings"));
-            }
-            let base = if byok.gemini_base_url.trim().is_empty() {
-                "https://generativelanguage.googleapis.com"
-            } else {
-                byok.gemini_base_url.trim_end_matches('/')
-            };
-            let mut parts = vec![json!({ "text": req.prompt })];
-            for img in &req.images {
-                parts.push(json!({
-                    "inline_data": {
-                        "mime_type": img.mime_type,
-                        "data": img.base64_data
-                    }
-                }));
-            }
-            let body = json!({
-                "system_instruction": { "parts": [{ "text": req.system_prompt }] },
-                "contents": [{ "role": "user", "parts": parts }],
-                "generationConfig": { "temperature": 0.1 }
-            });
-            let url = format!(
-                "{}/v1beta/models/{}:generateContent",
-                base,
-                req.model
-            );
-            let key = byok.gemini_api_key.trim();
-            let resp = http
-                .post(url)
-                // reqwest errors include the URL, so the key must not be part of it.
-                .header("x-goog-api-key", key)
-                .json(&body)
-                .send()
-                .await?;
-            let resp: Value = crate::byok::ensure_success(resp, key).await?.json().await?;
-            resp.pointer("/candidates/0/content/parts/0/text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string()
-        }
-        _ => return Err(anyhow!("not a BYOK provider")),
-    };
-
-    Ok(TurnResponse {
-        raw_text,
-        thoughts: String::new(),
-        elapsed_ms: started.elapsed().as_millis() as u64,
-    })
+/// Returns a note to append to the prompt. Grok and Pi never take images, so they are told
+/// there is none. For the others a lost screenshot means a blind answer, so fail instead.
+fn screenshot_note(kind: &ProviderKind, requested: usize, written: usize) -> Result<&'static str> {
+    if requested == 0 {
+        return Ok("");
+    }
+    if matches!(kind, ProviderKind::Grok | ProviderKind::Pi) {
+        return Ok("\n\n(No screenshot is available to you. Rely on the text description of the screen.)");
+    }
+    anyhow::ensure!(
+        matches!(kind, ProviderKind::Codex | ProviderKind::OpenCode),
+        "{} cannot receive screenshots in one-shot mode. Choose a provider that accepts images.",
+        kind.short_name()
+    );
+    anyhow::ensure!(written == requested, "Could not prepare the screenshot for {}", kind.short_name());
+    Ok("")
 }
 
 fn redact_secret(text: &str, secret: &str) -> String {
@@ -587,6 +473,15 @@ pub async fn test_byok_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_to_drop_screenshots() {
+        assert_eq!(screenshot_note(&ProviderKind::OpenCode, 1, 1).unwrap(), "");
+        assert_eq!(screenshot_note(&ProviderKind::Pi, 0, 0).unwrap(), "");
+        assert!(screenshot_note(&ProviderKind::Pi, 1, 1).unwrap().contains("No screenshot"));
+        assert!(screenshot_note(&ProviderKind::Cursor, 1, 1).is_err());
+        assert!(screenshot_note(&ProviderKind::Codex, 1, 0).is_err());
+    }
 
     #[test]
     fn redacts_api_keys_from_error_bodies() {

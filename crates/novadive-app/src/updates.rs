@@ -40,9 +40,9 @@ const PINNED_RELEASE_PUBKEY_HEX: &str = "";
 
 pub const RELEASES_URL: &str = "https://github.com/Babitdor/NovaDive/releases";
 
-/// False in builds without a release key, which can never download an update.
-pub fn signed() -> bool {
-    matches!(pinned_release_pubkey(), Ok(Some(_)))
+/// Whether this copy downloads updates itself: it needs a release key and to be installed.
+pub fn automatic() -> bool {
+    matches!(pinned_release_pubkey(), Ok(Some(_))) && package::installed_copy()
 }
 
 pub fn pinned_release_pubkey() -> Result<Option<[u8; 32]>> {
@@ -220,17 +220,22 @@ struct Candidate {
     hash: String,
 }
 
-fn candidate(rel: Release) -> Result<Option<Candidate>> {
+/// The release's version, when it is a stable one newer than this build.
+fn newer(rel: &Release) -> Result<Option<Version>> {
     if rel.draft || rel.prerelease {
         return Ok(None);
     }
     let version = Version::parse(rel.tag_name.strip_prefix('v').unwrap_or(&rel.tag_name))?;
-    if !version.pre.is_empty()
-        || !version.build.is_empty()
-        || version <= Version::parse(env!("CARGO_PKG_VERSION"))?
-    {
+    let upgrade = version.pre.is_empty()
+        && version.build.is_empty()
+        && version > Version::parse(env!("CARGO_PKG_VERSION"))?;
+    Ok(upgrade.then_some(version))
+}
+
+fn candidate(rel: Release) -> Result<Option<Candidate>> {
+    let Some(version) = newer(&rel)? else {
         return Ok(None);
-    }
+    };
     let asset = rel
         .assets
         .iter()
@@ -282,6 +287,9 @@ struct Pending {
 }
 static PENDING: parking_lot::Mutex<Option<Pending>> = parking_lot::Mutex::new(None);
 static RESTART: AtomicBool = AtomicBool::new(false);
+/// A newer release exists that this copy will not download itself.
+static MANUAL: AtomicBool = AtomicBool::new(false);
+static DISCARD: AtomicBool = AtomicBool::new(false);
 
 pub async fn check() -> Result<String> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -289,17 +297,13 @@ pub async fn check() -> Result<String> {
     if let Some(p) = PENDING.lock().as_ref() {
         return Ok(format!("Version {} ready", p.version));
     }
-    // Fail CLOSED when no off-GitHub Ed25519 public key is pinned in this build!
-    let Some(pubkey) = pinned_release_pubkey()? else {
-        return Ok(
-            "Signed auto-updates require an off-GitHub signing key in this build. Check GitHub Releases manually."
-                .into(),
-        );
-    };
+    let pubkey = pinned_release_pubkey()?;
     let client = reqwest::Client::builder()
         .https_only(true)
         .user_agent(concat!("NovaDive/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(120))
+        // No total timeout: a slow connection must still finish the installer.
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(45))
         .build()?;
     let response = client
         .get(format!(
@@ -311,7 +315,17 @@ pub async fn check() -> Result<String> {
     if response.status() == 404 {
         return Ok("No public release yet".into());
     }
-    let Some(next) = candidate(response.error_for_status()?.json().await?)? else {
+    let release: Release = response.error_for_status()?.json().await?;
+    let Some(version) = newer(&release)? else {
+        MANUAL.store(false, Ordering::Release);
+        return Ok("Up to date".into());
+    };
+    // Fail CLOSED: without a pinned off-GitHub key nothing is downloaded or installed.
+    let Some(pubkey) = pubkey.filter(|_| package::installed_copy()) else {
+        MANUAL.store(true, Ordering::Release);
+        return Ok(format!("Version {version} is available"));
+    };
+    let Some(next) = candidate(release)? else {
         return Ok("Up to date".into());
     };
     // 1. Download and verify the detached off-GitHub Ed25519 signature BEFORE downloading the installer!
@@ -367,14 +381,47 @@ pub async fn check() -> Result<String> {
 pub fn ready() -> bool {
     PENDING.lock().is_some()
 }
+/// A newer version the user has to download from [`RELEASES_URL`].
+pub fn manual() -> bool {
+    MANUAL.load(Ordering::Acquire)
+}
+/// Setup is replacing the app, or uninstall is removing it: do not install at this quit.
+pub fn discard_on_quit() {
+    DISCARD.store(true, Ordering::Release);
+}
+pub fn remove_stale_downloads() {
+    // ponytail: another profile's in-flight download of the same install can be removed; it retries.
+    if package::installed_copy()
+        && let Ok(dir) = package::updates_dir()
+    {
+        package::remove_downloads(&dir);
+    }
+}
 pub fn restart() {
     RESTART.store(true, Ordering::Release);
 }
 pub fn finish() -> Result<()> {
+    if DISCARD.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let Some(next) = PENDING.lock().take() else {
         return Ok(());
     };
-    install(next, RESTART.load(Ordering::Acquire))
+    let restart = RESTART.load(Ordering::Acquire);
+    // Resolved before the install moves anything.
+    #[cfg(windows)]
+    let (app, launch) = (std::env::current_exe(), package::launch_app);
+    #[cfg(target_os = "macos")]
+    let (app, launch) = (package::installed_path(), package::launch);
+    let result = install(next, restart);
+    // A failed "Install and restart" must still leave NovaDive running.
+    if result.is_err()
+        && restart
+        && let Err(e) = app.map_err(anyhow::Error::from).and_then(|app| launch(&app))
+    {
+        tracing::warn!("Could not restart NovaDive: {e:#}");
+    }
+    result
 }
 
 #[cfg(target_os = "macos")]
@@ -392,19 +439,8 @@ fn install(next: Pending, restart: bool) -> Result<()> {
 
 #[cfg(windows)]
 fn install(next: Pending, restart: bool) -> Result<()> {
-    let target = package::installed_path()?;
-    let installed = std::env::current_exe()? == target;
-    if !installed && !restart {
-        let _ = std::fs::remove_file(next.file);
-        return Ok(());
-    }
-    if !installed {
-        verify_file(&next.file, &next.hash)?;
-        package::setup(&next.file, true)?;
-        let _ = std::fs::remove_file(next.file);
-        return Ok(());
-    }
-    replace_image(&target, &next.file, &next.hash, restart)
+    // Only the installed copy downloads updates, see `check`.
+    replace_image(&package::installed_path()?, &next.file, &next.hash, restart)
 }
 
 #[cfg(windows)]
@@ -431,7 +467,7 @@ fn replace_image(
     Ok(())
 }
 
-fn verify_file(file: &Path, expected: &str) -> Result<()> {
+pub(crate) fn verify_file(file: &Path, expected: &str) -> Result<()> {
     let mut input = std::fs::File::open(file)?;
     let mut hash = Sha256::new();
     std::io::copy(&mut input, &mut hash)?;

@@ -7,6 +7,8 @@ mod platform;
 mod platform;
 
 pub use platform::{Instance, claim};
+#[cfg(windows)]
+pub use platform::{is_running, request_quit};
 
 #[cfg(test)]
 mod tests {
@@ -29,6 +31,20 @@ mod tests {
             assert!(claim(std::path::Path::new(&upper)).is_none());
             assert!(running.open_requested());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_can_ask_the_running_copy_to_quit() {
+        let config = std::env::temp_dir().join(format!("nova-quit-{}", std::process::id()));
+        assert!(!is_running(&config) && !request_quit(&config));
+        let running = claim(&config).unwrap();
+        assert!(is_running(&config) && !running.quit_requested());
+        assert!(request_quit(&config));
+        assert!(running.quit_requested());
+        assert!(!running.open_requested(), "quitting does not open the window");
+        running.release();
+        assert!(!is_running(&config));
     }
 
     #[test]

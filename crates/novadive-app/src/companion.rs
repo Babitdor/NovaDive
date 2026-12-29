@@ -231,7 +231,7 @@ impl CompanionState {
             text_steerer: IncrementalWordSteerer::new(stride),
             details: false,
             settings_page: 0,
-            update_status: "Automatic updates enabled".into(),
+            update_status: "Not checked yet".into(),
             checking: false,
             connecting: None,
             signout_confirm: None,
@@ -363,7 +363,7 @@ impl CompanionState {
             text_steerer: IncrementalWordSteerer::new(3),
             details: false,
             settings_page: 0,
-            update_status: "Automatic updates enabled".into(),
+            update_status: "Not checked yet".into(),
             checking: false,
             connecting: None,
             signout_confirm: None,
@@ -2788,7 +2788,7 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                 },
                 k,
             ))
-            .child(toggle_row(
+            .children(cfg!(windows).then(|| toggle_row(
                 "Start with Windows",
                 "Launch quietly in the background (notch + tray) when you sign in to Windows.",
                 s.cfg_snapshot.launch_at_startup,
@@ -2811,7 +2811,7 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                     }
                 },
                 k,
-            ))
+            )))
             .child(toggle_row("Live typing", "Start after three words while typing", s.live_word_steer,
                 "sw-3word", |s| s.live_word_steer = !s.live_word_steer, k))
             .child(toggle_row(
@@ -3075,13 +3075,14 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                 section_card(concat!("NovaDive  ·  ", env!("CARGO_PKG_VERSION")), col().gap(14.)
                     .child(field_label(if s.checking { "Checking GitHub…" } else { &s.update_status }))
                     .child(field_label(if ready && busy { "Finish your task and turn off the microphone to restart." }
-                        else { "Checks every six hours. Installed copies update when you quit." }))
+                        else if crate::updates::automatic() { "Checks every six hours. Updates install when you quit." }
+                        else { "Checks every six hours. Download new versions from the releases page." }))
                     .child(row().child(Button::new(if ready { "Install and restart" }
-                            else if crate::updates::signed() { "Check now" }
-                            else { "Open releases page" })
+                            else if crate::updates::manual() { "Open releases page" }
+                            else { "Check now" })
                         .disabled(s.checking || (ready && busy)).variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut CompanionState| if crate::updates::ready() {s.restart_for_update()}
-                            else if crate::updates::signed() {s.check_updates()}
+                            else if !crate::updates::manual() {s.check_updates()}
                             else {
                                 if let Err(e) = novadive_cursor::AppCatalog::open_url(crate::updates::RELEASES_URL) {
                                     s.toast = Some(format!("Could not open the browser: {e}"));
@@ -3891,6 +3892,10 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                 let mut shown_state = None;
                 loop {
                     tokio::time::sleep(Duration::from_millis(120)).await;
+                    if pulse_deps.instance.quit_requested() {
+                        crate::updates::discard_on_quit();
+                        pulse_deps.quit_signal.store(true, Ordering::SeqCst);
+                    }
                     if pulse_deps.quit_signal.load(Ordering::SeqCst) {
                         pulse_handle.quit();
                         break;

@@ -72,6 +72,7 @@ pub fn command_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Grok => "grok",
         ProviderKind::Kiro => "kiro-cli",
         ProviderKind::Pi => "pi",
+        ProviderKind::NovaCode => "nova",
         ProviderKind::OpenAiByok => "http",
         ProviderKind::AnthropicByok => "http",
         ProviderKind::GeminiByok => "http",
@@ -88,6 +89,7 @@ pub fn login_command_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Grok => "grok login",
         ProviderKind::Kiro => "kiro-cli login",
         ProviderKind::Pi => "pi login",
+        ProviderKind::NovaCode => "nova",
         ProviderKind::OpenAiByok => "Set OpenAI API key in Settings",
         ProviderKind::AnthropicByok => "Set Anthropic API key in Settings",
         ProviderKind::GeminiByok => "Set Gemini API key in Settings",
@@ -104,6 +106,7 @@ pub fn protocol_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Claude => "claude stream-json",
         ProviderKind::Grok => "grok-session",
         ProviderKind::Pi => "pi-cli",
+        ProviderKind::NovaCode => "nova pipe",
         ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok => {
             "byok-http-sse"
         }
@@ -191,6 +194,10 @@ pub fn fallback_models(kind: &ProviderKind) -> Vec<ModelInfo> {
         ],
         ProviderKind::Pi => vec![
             ModelInfo { id: "default".into(), name: "Default".into(), description: "".into(), supported_efforts: effort_3() },
+        ],
+        // "default" passes no --model, so the user's own Nova config decides.
+        ProviderKind::NovaCode => vec![
+            ModelInfo { id: "default".into(), name: "Default".into(), description: "Model from your Nova config".into(), supported_efforts: effort_none() },
         ],
         ProviderKind::OpenAiByok => vec![
             ModelInfo { id: "gpt-5.4-mini".into(), name: "GPT-5.4 Mini".into(), description: "Fast multimodal".into(), supported_efforts: effort_none() },
@@ -809,6 +816,46 @@ pub fn spawn_cli_command(exe: &Path, args: &[&str]) -> Command {
             cmd.arg(a);
         }
         cmd
+    }
+}
+
+/// Last few KB of a CLI's stderr, appended to its errors. Draining it also keeps the child
+/// from blocking on a full pipe.
+pub(crate) struct StderrTail {
+    buf: std::sync::Arc<parking_lot::Mutex<Vec<u8>>>,
+    done: tokio::sync::watch::Receiver<()>,
+}
+
+const STDERR_TAIL_BYTES: usize = 2048;
+
+impl StderrTail {
+    pub(crate) fn new(mut stderr: impl tokio::io::AsyncRead + Unpin + Send + 'static) -> Self {
+        let buf = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (tx, done) = tokio::sync::watch::channel(());
+        let sink = std::sync::Arc::clone(&buf);
+        tokio::spawn(async move {
+            let _closes_when_done = tx;
+            let mut chunk = [0u8; 1024];
+            while let Ok(n @ 1..) = tokio::io::AsyncReadExt::read(&mut stderr, &mut chunk).await {
+                let mut tail = sink.lock();
+                tail.extend_from_slice(&chunk[..n]);
+                let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+                tail.drain(..excess);
+            }
+        });
+        Self { buf, done }
+    }
+
+    pub(crate) async fn annotate(&self, err: anyhow::Error) -> anyhow::Error {
+        // Give a dying process a moment to finish writing.
+        let mut done = self.done.clone();
+        let _ = tokio::time::timeout(Duration::from_millis(200), done.changed()).await;
+        let tail = String::from_utf8_lossy(&self.buf.lock()).trim().to_string();
+        if tail.is_empty() {
+            err
+        } else {
+            anyhow::anyhow!("{err:#}\nstderr: {tail}")
+        }
     }
 }
 
