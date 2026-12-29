@@ -70,6 +70,6 @@ The workspace is split into `buadive-core`, `buadive-uia`, `buadive-cursor`, `bu
 
 ## Packaging and releases
 
-- Windows: run `./scripts/package.ps1` to build `BUA-Dive-Setup.exe`.
+- Windows: run `./scripts/package.ps1` to build `NovaDive-Setup.exe`.
 - macOS: run `./scripts/package-mac.sh` to build the disk image and zip. Set `SIGN_IDENTITY` and `NOTARY_PROFILE` for signed and notarized builds.
 - Stable release: update the workspace version and lockfile, push to `main`, then run the [Windows release workflow](https://github.com/Babitdor/NovaDive/actions/workflows/windows-release.yml) from `main`. The workflow tests the workspace, builds the installer, and creates the release tag. The [macOS release workflow](https://github.com/Babitdor/NovaDive/actions/workflows/macos-release.yml) then attaches the Mac app to that release.

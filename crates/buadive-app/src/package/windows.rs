@@ -13,7 +13,7 @@ use windows::{
     },
     core::{HSTRING, Interface},
 };
-pub const ASSET: &str = "BUA-Dive-Setup.exe";
+pub const ASSET: &str = "NovaDive-Setup.exe";
 
 pub fn installed_path() -> Result<PathBuf> {
     Ok(
@@ -80,7 +80,7 @@ pub fn setup(source: &Path, launch: bool) -> Result<()> {
 
 pub fn is_setup(path: &Path) -> bool {
     path.file_name().and_then(|f| f.to_str()).is_some_and(|s| {
-        s.eq_ignore_ascii_case(ASSET) || s.to_ascii_lowercase().starts_with("bua-dive-setup (")
+        s.eq_ignore_ascii_case(ASSET) || s.to_ascii_lowercase().starts_with("novadive-setup (")
     })
 }
 
@@ -111,4 +111,11 @@ fn install_and_replace_in_isolated_profile() -> Result<()> {
     }
     fs::remove_dir_all(folder)?;
     Ok(())
+}
+
+#[test]
+fn setup_detection_uses_the_novadive_installer_name() {
+    assert!(is_setup(Path::new("NovaDive-Setup.exe")));
+    assert!(is_setup(Path::new("NovaDive-Setup (1).exe")));
+    assert!(!is_setup(Path::new("buadive.exe")));
 }

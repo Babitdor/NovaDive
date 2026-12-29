@@ -3,7 +3,7 @@
 //! Security model:
 //! - GitHub's asset digest alone is NOT sufficient because a compromised GitHub account can
 //!   upload both a malicious installer and its matching SHA-256 digest.
-//! - Auto-updates therefore REQUIRE a detached Ed25519 signature asset (`BUA-Dive-Setup.exe.sig`)
+//! - Auto-updates therefore REQUIRE a detached Ed25519 signature asset (`NovaDive-Setup.exe.sig`)
 //!   signed with the maintainer's **off-GitHub** private key over a canonical domain-separated
 //!   manifest binding `(tag, asset, size, sha256)`.
 //! - Builds without a pinned signing public key (`RELEASE_SIGNING_PUBKEY_HEX` or compile-time
@@ -25,11 +25,11 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-const REPO: &str = "AliSharjeell/BUADive";
+const REPO: &str = "Babitdor/NovaDive";
 const LIMIT: u64 = 128 * 1024 * 1024;
 const SIG_LIMIT: u64 = 4096;
 #[cfg(windows)]
-const SIG_ASSET: &str = "BUA-Dive-Setup.exe.sig";
+const SIG_ASSET: &str = "NovaDive-Setup.exe.sig";
 #[cfg(target_os = "macos")]
 const SIG_ASSET: &str = "BUA-Dive-macOS-arm64.zip.sig";
 
@@ -237,7 +237,7 @@ fn candidate(rel: Release) -> Result<Option<Candidate>> {
         .assets
         .iter()
         .find(|a| a.name == SIG_ASSET)
-        .context("Release is missing detached Ed25519 signature (BUA-Dive-Setup.exe.sig)")?;
+        .context("Release is missing detached Ed25519 signature (NovaDive-Setup.exe.sig)")?;
     ensure!(
         (1..=SIG_LIMIT).contains(&sig_asset.size),
         "Unexpected signature size"
