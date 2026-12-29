@@ -38,6 +38,13 @@ const SIG_ASSET: &str = "NovaDive-Setup.zip.sig";
 /// Can also be injected at release build time via `NOVADIVE_RELEASE_PUBKEY=<64-hex>`.
 const PINNED_RELEASE_PUBKEY_HEX: &str = "";
 
+pub const RELEASES_URL: &str = "https://github.com/Babitdor/NovaDive/releases";
+
+/// False in builds without a release key, which can never download an update.
+pub fn signed() -> bool {
+    matches!(pinned_release_pubkey(), Ok(Some(_)))
+}
+
 pub fn pinned_release_pubkey() -> Result<Option<[u8; 32]>> {
     let raw = option_env!("NOVADIVE_RELEASE_PUBKEY")
         .filter(|s| !s.trim().is_empty())

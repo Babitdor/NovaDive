@@ -36,7 +36,7 @@ pub use input::{
 pub use lens::{
     classify_lens_stroke, DiveLensStore, LensGesture, LensMode, LensSelection, MonitorBinding,
 };
-pub use overlay::{CursorAnimator, CursorState};
+pub use overlay::{set_human_override, CursorAnimator, CursorState};
 pub use screenshot::{
     capture_raw_bgra_frame, capture_screenshot, capture_screenshot_with_som, capture_snippet,
     capture_snippet_sized, RawBgraFrame, ScreenResolution, ScreenshotResult, ScreenshotScope,

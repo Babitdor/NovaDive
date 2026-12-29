@@ -36,6 +36,7 @@ impl CompanionState {
 
     pub(super) fn choose_account(&mut self, kind: ProviderKind, id: Option<Uuid>) {
         if self.connecting.is_some() {
+            self.toast = Some("Finish or close the sign-in window first".into());
             return;
         }
         let changed = self.cfg_snapshot.account_id(&kind) != id;

@@ -535,7 +535,8 @@ impl CompanionState {
             };
             format!("Dive Lens ({:?}) · {}", sel.mode, win)
         });
-        if self.selected_run_id.is_none() || self.live_status.running || self.runs.last().map(|r| &r.run_id) != prior.as_ref() {
+        // Follow the newest run unless the user picked an older one to read.
+        if self.selected_run_id.is_none() || self.selected_run_id == prior || self.runs.last().map(|r| &r.run_id) != prior.as_ref() {
             if let Some(last) = self.runs.last() {
                 self.selected_run_id = Some(last.run_id.clone());
             }
@@ -1830,6 +1831,7 @@ fn build_top_composer(s: &CompanionState, k: &Kit) -> El {
 
     let message = if s.live_status.running { Some(&s.live_status.status_text) }
         else if !s.voice_ui.partial_transcript.is_empty() { Some(&s.voice_ui.partial_transcript) }
+        else if !s.voice_ui.listening && s.voice_ui.last_error.is_some() { s.voice_ui.last_error.as_ref() }
         else { s.toast.as_ref() };
     let mut panel = col().w_full().px(24.).pb(22.).pt(10.).gap(10.);
     if let Some(ref cli_boot) = s.cli_startup {
@@ -2189,6 +2191,10 @@ fn voice_setup(s: &CompanionState, k: &Kit) -> El {
     if s.voice_ui.last_error.is_none() && (s.voice_ui.backend_label.starts_with("Initializing")
         || s.voice_ui.backend_label.starts_with("Loading")) {
         return panel.child(field_label("Checking speech files…"));
+    }
+    // Load and microphone failures; setup_error only covers downloads.
+    if let Some(error) = &s.voice_ui.last_error {
+        panel = panel.child(text(error.clone()).w(440.).wrap().color(text_muted()));
     }
     if let Some(error) = &s.setup_error {
         panel = panel.child(text(error.clone()).w(440.).wrap().color(text_muted()));
@@ -2837,6 +2843,7 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                 "sw-override",
                 |s: &mut CompanionState| {
                     s.cfg_snapshot.human_override_enabled = !s.cfg_snapshot.human_override_enabled;
+                    novadive_cursor::set_human_override(s.cfg_snapshot.human_override_enabled);
                     s.commit_config(true);
                 },
                 k,
@@ -2935,6 +2942,10 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                     s.cfg_snapshot.voice.contextual_correction =
                         !s.cfg_snapshot.voice.contextual_correction;
                     s.commit_config(true);
+                    // The voice worker keeps the settings it started with.
+                    if let Some(ref deps) = s.deps {
+                        deps.voice.reload(s.cfg_snapshot.voice.clone());
+                    }
                 },
                 k,
             ))
@@ -3047,6 +3058,8 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
         .gap(16.0)
         .scroll(ScrollSpec::default())
         .child(header)
+        // Feedback sits at the top: at the end of the scroll it was off screen.
+        .child(field_label(s.toast.as_deref().unwrap_or("")))
         .child(SegmentedControl::new(&["Model", "Voice", "Controls", "Providers", "Updates", "Appearance"], Some(s.settings_page))
             .key("settings-section").fit().on_pick(|s: &mut CompanionState, page, _| s.settings_page = page).build(k))
         .child(match s.settings_page {
@@ -3063,15 +3076,22 @@ fn build_models_pane(s: &CompanionState, k: &Kit) -> El {
                     .child(field_label(if s.checking { "Checking GitHub…" } else { &s.update_status }))
                     .child(field_label(if ready && busy { "Finish your task and turn off the microphone to restart." }
                         else { "Checks every six hours. Installed copies update when you quit." }))
-                    .child(row().child(Button::new(if ready { "Install and restart" } else { "Check now" })
+                    .child(row().child(Button::new(if ready { "Install and restart" }
+                            else if crate::updates::signed() { "Check now" }
+                            else { "Open releases page" })
                         .disabled(s.checking || (ready && busy)).variant(ButtonVariant::Contrast)
-                        .on_press(|s: &mut CompanionState| if crate::updates::ready() {s.restart_for_update()} else {s.check_updates()})
+                        .on_press(|s: &mut CompanionState| if crate::updates::ready() {s.restart_for_update()}
+                            else if crate::updates::signed() {s.check_updates()}
+                            else {
+                                if let Err(e) = novadive_cursor::AppCatalog::open_url(crate::updates::RELEASES_URL) {
+                                    s.toast = Some(format!("Could not open the browser: {e}"));
+                                }
+                            })
                         .build(k).key("check-updates"))))
             }
             5 => appearance_card(s),
             _ => active_card,
         })
-        .child(field_label(s.toast.as_deref().unwrap_or("")))
 }
 
 #[allow(dead_code)]
@@ -3868,7 +3888,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
             pulse_rt.spawn(async move {
                 let mut was_active = false;
                 let mut was_running = false;
-                let mut voice_state = None;
+                let mut shown_state = None;
                 loop {
                     tokio::time::sleep(Duration::from_millis(120)).await;
                     if pulse_deps.quit_signal.load(Ordering::SeqCst) {
@@ -3885,14 +3905,31 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     if open_req { pulse_handle.open(); }
                     if (running || listening) && !was_active { crate::notch::wake(); }
                     let pulse_voice = pulse_deps.voice.ui_state();
-                    let next = (pulse_voice.ready, pulse_voice.last_error.clone());
-                    let voice_changed = voice_state.as_ref() != Some(&next);
-                    voice_state = Some(next);
-                    if running || listening || was_active || open_req || voice_changed {
+                    // The notch and the confirm card also write these two settings.
+                    let (notch_mode, confirm_on) = {
+                        let cfg = pulse_deps.config.read();
+                        (cfg.notch_mode, cfg.confirm_dialog_enabled)
+                    };
+                    let next = (
+                        pulse_voice.ready,
+                        pulse_voice.listening,
+                        pulse_voice.reloading,
+                        pulse_voice.backend_label.clone(),
+                        pulse_voice.last_error.clone(),
+                        pulse_voice.partial_transcript.clone(),
+                        pulse_voice.mic_name.clone(),
+                        notch_mode,
+                        confirm_on,
+                    );
+                    let changed = shown_state.as_ref() != Some(&next);
+                    shown_state = Some(next);
+                    if running || listening || was_active || open_req || changed {
                         let pulse_deps_status = pulse_deps.harness.status();
                         pulse_handle.update(move |s, _| {
                             s.live_status = pulse_deps_status;
                             s.voice_ui = pulse_voice;
+                            s.cfg_snapshot.notch_mode = notch_mode;
+                            s.cfg_snapshot.confirm_dialog_enabled = confirm_on;
                             if !running && was_running { s.sync_from_live(); }
                         });
                     }

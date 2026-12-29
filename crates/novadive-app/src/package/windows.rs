@@ -75,6 +75,10 @@ pub fn setup(source: &Path, launch: bool) -> Result<()> {
     copy_app(source, &target, &shortcut)?;
     // Remove the pre-4.0 shortcut so the Start menu does not keep a dead duplicate.
     let _ = fs::remove_file(programs.join("BUA Dive.lnk"));
+    // Point a pre-4.0 login entry at this install, or the old app keeps starting.
+    if crate::startup::is_launch_at_startup_enabled() {
+        crate::startup::set_launch_at_startup(true)?;
+    }
     if launch {
         launch_app(&target)?;
     }

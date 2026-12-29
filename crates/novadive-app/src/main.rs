@@ -171,6 +171,25 @@ enum Commands {
     },
 }
 
+fn spoken_words(text: &str) -> String {
+    text.trim().trim_end_matches(['.', '?', '!', ',']).to_lowercase()
+}
+
+/// Identifies what a command run was started for.
+fn run_key(ev: &novadive_core::SteerEvent) -> Option<(u64, String)> {
+    ev.utterance.map(|id| (id, spoken_words(&ev.text)))
+}
+
+#[test]
+fn enter_after_a_typed_partial_is_the_same_run() {
+    use novadive_core::SteerEvent;
+    let partial = SteerEvent::text_partial("open the browser", "open the browser", 3).in_session(7);
+    let entered = SteerEvent::text_final("open the browser.", 3).in_session(7);
+    let again = SteerEvent::text_final("open the browser", 3).in_session(8);
+    assert_eq!(run_key(&partial), run_key(&entered));
+    assert_ne!(run_key(&partial), run_key(&again));
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -509,6 +528,7 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
     let new_session_bg = Arc::clone(&new_session_signal);
     rt.spawn(async move {
         let mut active_session: Option<novadive_agent::AgentRunOutcome> = None;
+        let mut ran: Option<(u64, String)> = None;
         loop {
             let ev = match events.recv().await {
                 Ok(ev) if ev.signal == SteerSignal::PrepareSession => {
@@ -526,6 +546,10 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
                 _ => continue,
             };
             if runner.status().running { continue; }
+            // A run fast enough to finish on a partial still receives that utterance's final.
+            let said = run_key(&ev);
+            if ev.is_final && said.is_some() && said == ran { continue; }
+            ran = said;
             if new_session_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 active_session = None;
             }

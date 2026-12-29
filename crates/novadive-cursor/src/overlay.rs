@@ -3,7 +3,8 @@ use anyhow::Result;
 use novadive_core::SteeringHub;
 use fontdue::Font;
 use crate::typography::{inter, measure_text, draw_text as draw_text_premul};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 const CANVAS_W: i32 = 340;
@@ -42,13 +43,14 @@ pub struct CursorAnimator {
 
 impl CursorAnimator {
     pub fn start(hub: SteeringHub, human_override: bool) -> Result<Self> {
+        set_human_override(human_override);
         let (tx, rx) = mpsc::channel::<CursorCmd>();
 
         let worker = hub.clone();
         std::thread::Builder::new()
             .name("novadive-cursor-overlay".into())
             .spawn(move || {
-                if let Err(e) = run_overlay_loop(rx, worker, human_override) {
+                if let Err(e) = run_overlay_loop(rx, worker) {
                     tracing::warn!("Cursor overlay thread ended: {e:#}");
                 }
             })?;
@@ -84,6 +86,76 @@ impl CursorAnimator {
     }
 }
 
+/// Pixels of physical mouse travel within one window that count as taking over.
+const OVERRIDE_TRAVEL: u32 = 250;
+const OVERRIDE_WINDOW: Duration = Duration::from_millis(200);
+
+static OVERRIDE_ON: AtomicBool = AtomicBool::new(false);
+static HUMAN_TRAVEL: AtomicU32 = AtomicU32::new(0);
+
+/// Live "Mouse override" switch. ponytail: Windows only; macOS needs an event tap.
+pub fn set_human_override(on: bool) {
+    OVERRIDE_ON.store(on, Ordering::Relaxed);
+    #[cfg(windows)]
+    if on {
+        static HOOK: std::sync::Once = std::sync::Once::new();
+        HOOK.call_once(spawn_mouse_hook);
+    }
+}
+
+/// True once the user's own hand moves the mouse quickly during a glide.
+fn human_took_over(gliding: bool) -> bool {
+    static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    if !gliding || !OVERRIDE_ON.load(Ordering::Relaxed) {
+        *since = None;
+        return false;
+    }
+    if since.is_none_or(|t| t.elapsed() > OVERRIDE_WINDOW) {
+        *since = Some(Instant::now());
+        HUMAN_TRAVEL.store(0, Ordering::Relaxed);
+        return false;
+    }
+    HUMAN_TRAVEL.load(Ordering::Relaxed) > OVERRIDE_TRAVEL
+}
+
+/// A low-level hook is the only way to tell the user's movement from synthetic input.
+/// It gets its own thread because Windows stalls the mouse while a hook thread is busy.
+#[cfg(windows)]
+fn spawn_mouse_hook() {
+    use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetCursorPos, GetMessageW, SetWindowsHookExW, LLMHF_INJECTED, MSG,
+        MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_MOUSEMOVE,
+    };
+
+    unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && wparam.0 as u32 == WM_MOUSEMOVE && OVERRIDE_ON.load(Ordering::Relaxed) {
+            let event = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+            let mut at = POINT::default();
+            if event.flags & LLMHF_INJECTED == 0 && unsafe { GetCursorPos(&mut at) }.is_ok() {
+                let step = at.x.abs_diff(event.pt.x) + at.y.abs_diff(event.pt.y);
+                HUMAN_TRAVEL.fetch_add(step, Ordering::Relaxed);
+            }
+        }
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    let spawned = std::thread::Builder::new()
+        .name("novadive-mouse-override".into())
+        .spawn(|| unsafe {
+            if let Err(e) = SetWindowsHookExW(WH_MOUSE_LL, Some(hook), None, 0) {
+                tracing::warn!("Mouse override unavailable: {e}");
+                return;
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("Mouse override unavailable: {e}");
+    }
+}
+
 struct Motion {
     start: Instant,
     from: (f32, f32),
@@ -114,7 +186,6 @@ impl Motion {
 fn run_overlay_loop(
     rx: mpsc::Receiver<CursorCmd>,
     hub: SteeringHub,
-    _human_override: bool,
 ) -> Result<()> {
     let font = inter(true);
     let panel = Panel::new("NovaDiveCursorOverlayClass", "NovaDive Cursor")?;
@@ -151,6 +222,7 @@ fn run_overlay_loop(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if visible && is_escape_pressed() { hub.request_cancel(); }
+        if human_took_over(motion.is_some()) { hub.request_cancel(); }
         let now = Instant::now();
         if hub.is_cancelled() { motion = None; pending = None; }
         if let Some(m) = &mut motion {

@@ -9,7 +9,7 @@
 //!   **"Yes" / "Allow" / "Go ahead"** approves, **"No" / "Cancel" / "Stop"** denies, and
 //!   **"Bypass all" / "Always allow"** disables future popups automatically
 //! - Also responds to mouse clicks (**Allow**, **Deny**, **Bypass all**) and keyboard
-//!   (`Y` = Allow, `N` / `Esc` = Deny)
+//!   (`Esc` = Deny)
 
 use novadive_core::SteeringHub;
 use novadive_cursor::set_confirm_dialog_hwnd;
@@ -39,8 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor,
     SetTimer, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW,
     CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR,
+    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const CARD_W: i32 = 432;
@@ -111,31 +111,36 @@ pub fn classify_voice_approval(transcript: &str) -> Option<ConfirmOutcome> {
         return None;
     }
 
+    let denies = |text: &str| {
+        text.split_whitespace().any(|t| {
+            matches!(
+                t,
+                "no" | "nope" | "nah" | "not" | "never" | "deny" | "denied" | "cancel" | "stop" | "abort" | "reject" | "don't"
+            )
+        }) || text.contains("nevermind")
+    };
+
+    // Bypass turns confirmations off for good, so a negation anywhere else wins:
+    // "don't bypass all" must never read as "bypass all".
+    if clean == "bypass" {
+        return Some(ConfirmOutcome::BypassAll);
+    }
     for phrase in [
         "bypass all",
         "always allow",
         "bypass permissions",
         "bypass action",
-        "bypass",
         "stop asking",
         "don't ask again",
         "do not ask again",
     ] {
-        if clean == phrase || clean.contains(phrase) {
+        if clean.contains(phrase) && !denies(&clean.replace(phrase, " ")) {
             return Some(ConfirmOutcome::BypassAll);
         }
     }
 
     let tokens: Vec<&str> = clean.split_whitespace().collect();
-    let has_deny = tokens.iter().any(|t| {
-        matches!(
-            *t,
-            "no" | "nope" | "nah" | "deny" | "denied" | "cancel" | "stop" | "abort" | "reject" | "don't"
-        )
-    }) || clean.contains("do not")
-        || clean.contains("never mind")
-        || clean.contains("nevermind");
-    if has_deny {
+    if denies(&clean) {
         return Some(ConfirmOutcome::Denied);
     }
 
@@ -345,7 +350,7 @@ pub fn render_confirm_card_pixmap(
     } else if voice_listening {
         "Say \"Yes\" or \"No\"".to_string()
     } else {
-        "Y = Allow · Esc = Deny".to_string()
+        "Esc = Deny".to_string()
     };
     let hint_w = (measure_text(&hint_text, 10.5 * scale, font_reg) / scale + 16.0).min(196.0);
     let hint_x = lw - 16.0 - hint_w;
@@ -523,7 +528,8 @@ fn present_confirm_window(hwnd: HWND) {
     let h = pm.height() as i32;
     let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
     let left = (screen_w - w) / 2;
-    let top = (78.0 * st.scale).round() as i32;
+    // Below the detailed notch, which stays topmost and would cover the card.
+    let top = (170.0 * st.scale).round() as i32;
     drop(guard);
 
     unsafe {
@@ -649,25 +655,6 @@ unsafe extern "system" fn confirm_wnd_proc(
                 }
             };
             if picked.is_some() {
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_KEYDOWN => {
-            let vk = wparam.0 as u32;
-            let out = if vk == 'Y' as u32 {
-                Some(ConfirmOutcome::Approved)
-            } else if vk == 'N' as u32 || vk == VK_ESCAPE.0 as u32 {
-                Some(ConfirmOutcome::Denied)
-            } else {
-                None
-            };
-            if let Some(dec) = out {
-                if let Some(st) = state_slot().lock().as_mut() {
-                    st.outcome = Some(dec);
-                }
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }
@@ -802,7 +789,8 @@ pub fn request_human_confirmation_live(
         });
 
         let hwnd = match CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            // Never take focus: the confirmed action goes to the window that has it.
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class_name,
             w!("NovaDive — Confirm"),
             WS_POPUP,
@@ -872,6 +860,9 @@ mod tests {
             assert_eq!(classify_voice_approval(yes), Some(ConfirmOutcome::Approved), "{yes}");
         }
         for no in ["No", "nope", "cancel", "deny", "stop", "don't do it", "never mind"] {
+            assert_eq!(classify_voice_approval(no), Some(ConfirmOutcome::Denied), "{no}");
+        }
+        for no in ["don't bypass", "don't bypass all", "no, do not bypass all"] {
             assert_eq!(classify_voice_approval(no), Some(ConfirmOutcome::Denied), "{no}");
         }
         for bypass in ["bypass all", "always allow", "stop asking", "bypass permissions"] {

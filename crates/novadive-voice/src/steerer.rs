@@ -232,12 +232,8 @@ impl IncrementalWordSteerer {
         }
         let words: Vec<String> = trimmed.split_whitespace().map(|s| s.to_string()).collect();
         let prev_len = self.last_steered_words.len();
-        // A confirmed partial is already in flight (or may even be complete).
-        // Only ASR adds punctuation. Preserve case and symbols in typed commands.
-        if words == self.last_steered_words {
-            self.reset();
-            return SteerDecision::None;
-        }
+        // Emit even when the words match the last partial: the agent holds typing and
+        // completion until it sees a final.
         let delta = if words.len() > prev_len {
             Some(words[prev_len..].join(" "))
         } else if words != self.last_steered_words {
@@ -332,6 +328,23 @@ fn has_actionable_starter(words: &[String]) -> bool {
 pub fn has_actionable_text(raw: &str) -> bool {
     let words: Vec<String> = raw.split_whitespace().map(|s| s.to_string()).collect();
     has_actionable_content(&words)
+}
+
+/// On a finished utterance only a bare "wait" pauses the run. "Actually, open Paint"
+/// is a complete command and must execute.
+pub fn final_speech_signal(text: &str) -> SteerSignal {
+    let signal = classify_speech_signal(text);
+    let clean = text
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase()
+        .replace(',', "");
+    let clean = novadive_core::russian::interpret(&clean).unwrap_or(clean);
+    let bare = ["wait", "hold on", "wait a second", "hold up", "actually", "no wait"];
+    if signal == SteerSignal::Hold && !bare.contains(&clean.trim_start_matches("please ")) {
+        return SteerSignal::Speech;
+    }
+    signal
 }
 
 /// Classifies an utterance or partial transcript into its Dive 2 steering signal.
@@ -723,10 +736,11 @@ mod tests {
     }
 
     #[test]
-    fn enter_confirms_once_but_a_second_command_still_runs() {
+    fn final_after_partial_is_emitted_and_a_second_command_still_runs() {
         let mut s = IncrementalWordSteerer::new(3);
         s.on_partial("open the browser ", true);
-        assert_eq!(s.on_final("open the browser"), SteerDecision::None);
+        // The dispatcher, not the steerer, stops this from running twice.
+        assert!(matches!(s.on_final("open the browser"), SteerDecision::Finalize { delta: None, is_initial: false, .. }));
         assert!(matches!(s.on_final("open the browser"), SteerDecision::Finalize { is_initial: true, .. }));
     }
 
@@ -787,6 +801,10 @@ mod tests {
                 ..
             }
         ));
+
+        assert_eq!(final_speech_signal("Wait."), SteerSignal::Hold);
+        assert_eq!(final_speech_signal("No, wait!"), SteerSignal::Hold);
+        assert_eq!(final_speech_signal("Actually open Paint."), SteerSignal::Speech);
 
         // Stop & Hold bypass word stride immediately
         assert_eq!(classify_speech_signal("Stop"), SteerSignal::Stop);

@@ -5,7 +5,7 @@ use crate::ring::AudioRingBuffer;
 use crate::silero::VadEngine;
 use crate::speaker::{SpeakerProfile, SpeakerVerifier};
 use crate::speech_out::SpeechFeedbackGuard;
-use crate::steerer::{classify_speech_signal, IncrementalWordSteerer, SteerDecision};
+use crate::steerer::{IncrementalWordSteerer, SteerDecision};
 use anyhow::{anyhow, Result};
 use novadive_core::{SteerEvent, SteerSignal, SteeringHub, VoiceConfig};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -181,9 +181,12 @@ impl VoiceEngine {
         let _ = self.tx.send(VoiceCmd::SetDevice(device_name));
     }
 
+    /// Returns the new state. Stays off when no speech model is ready.
     pub fn toggle_listening(&self) -> bool {
         if self.is_listening() {
             self.stop_listening();
+            false
+        } else if !self.ui_state.read().ready {
             false
         } else {
             self.start_listening();
@@ -196,7 +199,10 @@ impl VoiceEngine {
     }
 
     pub fn ui_state(&self) -> VoiceUiState {
-        self.ui_state.read().clone()
+        let mut state = self.ui_state.read().clone();
+        // The flag is the user's intent and flips at once; the worker lags behind it.
+        state.listening = self.is_listening() && state.ready && !state.reloading;
+        state
     }
 
     pub fn shutdown(&self) {
@@ -410,23 +416,22 @@ fn run_with_config(
                 }
                 Ok(ListenExit::Muted) => {
                     let mut st = ui.write();
+                    st.partial_transcript.clear();
                     st.listening = false;
                     st.rms_level = 0.0;
                     st.waveform = [0.0; 16];
                 }
                 Err(e) => {
                     tracing::error!("Always-listening mic stream error: {e:#}");
-                    {
-                        let mut st = ui.write();
-                        st.listening = false;
-                        st.rms_level = 0.0;
-                        st.waveform = [0.0; 16];
-                        st.last_error = Some(format!("Mic error: {e:#}"));
-                    }
-                    // If user did not mute, retry cleanly after a short backoff (e.g. USB mic reconnect)
-                    if listening_flag.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_secs(2));
-                    }
+                    // Turn the mic off and keep the reason visible. Retrying here hid the
+                    // error and left device and reload commands unread.
+                    listening_flag.store(false, Ordering::SeqCst);
+                    let mut st = ui.write();
+                    st.listening = false;
+                    st.partial_transcript.clear();
+                    st.rms_level = 0.0;
+                    st.waveform = [0.0; 16];
+                    st.last_error = Some(format!("Mic error: {e:#}"));
                 }
             }
             continue;
@@ -469,9 +474,9 @@ fn run_with_config(
                 }
             }
             Ok(VoiceCmd::StartListening) => {
-                if engine.is_some() || (unloaded_for_idle && cfg.enabled) {
-                    listening_flag.store(true, Ordering::SeqCst);
-                } else {
+                // start_listening() already set the flag. Setting it again here would undo
+                // a mute that arrived in the meantime.
+                if !(engine.is_some() || (unloaded_for_idle && cfg.enabled)) {
                     listening_flag.store(false, Ordering::SeqCst);
                 }
             }
@@ -480,8 +485,8 @@ fn run_with_config(
             }
             Ok(VoiceCmd::StopListening) => {
                 idle_since = Instant::now();
-                listening_flag.store(false, Ordering::SeqCst);
                 let mut st = ui.write();
+                st.partial_transcript.clear();
                 st.listening = false;
                 st.rms_level = 0.0;
                 st.waveform = [0.0; 16];
@@ -604,7 +609,7 @@ fn run_continuous_listening(
     );
     ui.write().mic_name = dev_name;
 
-    let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(128);
+    let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(3000);
     let stream = build_resampled_input_stream(&device, &stream_cfg, sample_fmt, pcm_tx)?;
     stream.play()?;
 
@@ -616,7 +621,6 @@ fn run_continuous_listening(
     let session = crate::steerer::next_session();
     let mut utterance = session;
     let mut utterance_onset_ms: Option<u64> = None;
-    let mut sent_partial = String::new();
     let mut speech_epoch = hub.cancel_epoch();
     let mut stream_active = false;
     let mut last_partial = String::new();
@@ -625,7 +629,8 @@ fn run_continuous_listening(
     let mut exit_reason = ListenExit::Muted;
     let silence_limit = vad.silence_limit_frames();
 
-    while listening_flag.load(Ordering::SeqCst) {
+    let mut confirm_utterance = false;
+    loop {
         let mut switch_now = false;
         while let Ok(c) = cmd_rx.try_recv() {
             match c {
@@ -634,10 +639,8 @@ fn run_continuous_listening(
                     exit_reason = ListenExit::Shutdown;
                     listening_flag.store(false, Ordering::SeqCst);
                 }
-                VoiceCmd::StopListening => {
-                    exit_reason = ListenExit::Muted;
-                    listening_flag.store(false, Ordering::SeqCst);
-                }
+                // The flag already says so; a later StartListening may have re-set it.
+                VoiceCmd::StopListening => {}
                 VoiceCmd::SetDevice(dev) => {
                     *selected_device = dev;
                     exit_reason = ListenExit::SwitchDevice;
@@ -646,14 +649,20 @@ fn run_continuous_listening(
                 VoiceCmd::StartListening => {}
             }
         }
-        if switch_now || !listening_flag.load(Ordering::SeqCst) {
+        // Muting mid-sentence still finalizes what was said, using one silent frame.
+        let muting = !listening_flag.load(Ordering::SeqCst);
+        if switch_now || (muting && !stream_active) {
             break;
         }
 
-        let chunk = match pcm_rx.recv_timeout(Duration::from_millis(35)) {
-            Ok(c) => c,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        let chunk = if muting {
+            vec![0.0; 512]
+        } else {
+            match pcm_rx.recv_timeout(Duration::from_millis(35)) {
+                Ok(c) => c,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         };
 
         acc.extend_from_slice(&chunk);
@@ -679,7 +688,6 @@ fn run_continuous_listening(
                     utterance = crate::steerer::next_session();
                     utterance_onset_ms = Some(now_ms);
                     utterance_pcm.clear();
-                    sent_partial.clear();
                     speech_epoch = hub.cancel_epoch();
                     steerer.reset();
                     last_partial.clear();
@@ -726,6 +734,7 @@ fn run_continuous_listening(
                     // While the confirmation card is waiting for a spoken Yes/No, route speech
                     // exclusively to the confirm prompt without launching a separate agent task.
                     if confirm_intercept.load(Ordering::Relaxed) {
+                        confirm_utterance = true;
                         *confirm_transcript.write() = last_partial.clone();
                     } else if is_cancel_command(&last_partial) {
                         tracing::info!("Voice cancel keyword detected: {:?}", last_partial);
@@ -789,7 +798,6 @@ fn run_continuous_listening(
                                         full,
                                         delta
                                     );
-                                    sent_partial = full.clone();
                                     let mut ev = SteerEvent::voice_partial(full, delta, word_count)
                                         .in_session(session)
                                         .in_utterance(utterance)
@@ -810,7 +818,7 @@ fn run_continuous_listening(
 
             // Wall-clock gaps between recognizer updates are not pauses. On a
             // loaded CPU, several voiced frames can share the same transcript.
-            let vad_done = ended || quiet_frames >= silence_limit;
+            let vad_done = muting || ended || quiet_frames >= silence_limit;
             let max_len = speech_frames >= 900;
             if vad_done || max_len {
                 let final_text = stt.finalize().unwrap_or_else(|_| last_partial.clone());
@@ -820,8 +828,9 @@ fn run_continuous_listening(
                     final_text.trim().to_string()
                 };
 
-                if confirm_intercept.load(Ordering::Relaxed) {
-                    if !chosen_raw.is_empty() {
+                // The card closes on the partial, so its answer must not reach the agent afterwards.
+                if std::mem::take(&mut confirm_utterance) || confirm_intercept.load(Ordering::Relaxed) {
+                    if !chosen_raw.is_empty() && confirm_intercept.load(Ordering::Relaxed) {
                         *confirm_transcript.write() = chosen_raw.clone();
                         let mut st = ui.write();
                         st.last_heard = chosen_raw;
@@ -858,15 +867,13 @@ fn run_continuous_listening(
                         hub.request_cancel();
                     } else if echo || !spk.should_accept_for_capture() {
                         tracing::debug!("Ignored utterance (echo={} speaker={:?})", echo, spk);
-                    } else if speech_epoch != hub.cancel_epoch()
-                        || same_transcript(&chosen, &sent_partial)
-                    {
+                    } else if speech_epoch != hub.cancel_epoch() {
                         // Stop must also suppress a late confirmation after cancellation.
                     } else if let SteerDecision::Finalize {
                         full, word_count, ..
                     } = steerer.on_final(&chosen)
                     {
-                        let sig = classify_speech_signal(&full);
+                        let sig = crate::steerer::final_speech_signal(&full);
                         let mut ev = SteerEvent::voice_final(full, word_count)
                             .in_session(session)
                             .in_utterance(utterance)
@@ -927,15 +934,8 @@ fn natural_stop_phrases_cancel_but_other_uses_of_stop_do_not() {
     }
 }
 
-fn same_transcript(a: &str, b: &str) -> bool {
-    let normalized = |s: &str| s.trim().trim_end_matches(['.', '?', '!', ',']).to_lowercase();
-    normalized(a) == normalized(b)
-}
-
 #[test]
 fn confirmation_and_stray_speech_do_not_redirect_a_command() {
-    assert!(same_transcript("Like this video.", "like this video"));
-    assert!(!same_transcript("play this video", "pause this video"));
     assert!(is_filler_noise("I."));
     assert!(is_filler_noise("Uh, can you"));
     assert!(is_filler_noise("And you know"));

@@ -131,6 +131,8 @@ enum NotchHit {
     None,
     Stop,
     HideOutput,
+    Mic,
+    Row(usize),
     ToggleMode,
 }
 
@@ -232,6 +234,11 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
 
 fn toggle_mic(hwnd: Window) {
     if let Some(st) = state_slot().lock().as_mut() {
+        // Without a speech model the press would do nothing; open the window that explains why.
+        if !st.shared.voice.is_listening() && !st.shared.voice.ui_state().ready {
+            st.shared.open_companion.store(true, Ordering::SeqCst);
+            return;
+        }
         let on = st.shared.voice.toggle_listening();
         st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
         if on {
@@ -413,8 +420,19 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
             return NotchHit::Stop;
         }
     }
+    let w = if compact { COMPACT_W } else { EXP_W };
+    let lw = IDLE_W as f32 + (w - IDLE_W) as f32 * st.anim_progress;
+    let (mx, my) = if compact {
+        // Matches paint: the icon sits left of the Stop button when that is shown.
+        let cy = (IDLE_H as f32 + (COMPACT_H - IDLE_H) as f32 * st.anim_progress) * 0.5;
+        (lw - if live.running || listening { 46.0 } else { 22.0 }, cy)
+    } else {
+        (103.0, ROW1_Y0 + 14.0)
+    };
+    if (lx - mx).abs() <= 11.0 && (ly - my).abs() <= 13.0 {
+        return NotchHit::Mic;
+    }
     if compact {
-        let lw = IDLE_W as f32 + (COMPACT_W - IDLE_W) as f32 * st.anim_progress;
         let total_h = COMPACT_H as f32 + st.extra_h;
         if compact_out && st.extra_h > 12.0 {
             let (hx0, hy0, hx1, hy1) = compact_hide_button_bounds(lw);
@@ -429,6 +447,9 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
     }
     let g = compute_row_geometry(st.expanded_row, st.extra_h);
     if lx >= 0.0 && lx <= EXP_W as f32 && ly >= 0.0 && ly <= g.total_h {
+        if let Some(r) = (1..4).find(|&r| ly >= g.row_y[r].0 && ly < g.row_y[r].1) {
+            return NotchHit::Row(r);
+        }
         return NotchHit::ToggleMode;
     }
     NotchHit::None
@@ -444,7 +465,11 @@ fn update_hover(st: &mut NotchWindowState, client_x: i32, client_y: i32) {
     let hit = hit_test_expanded(st, client_x, client_y);
     st.hovered_stop = hit == NotchHit::Stop;
     st.hovered_hide = hit == NotchHit::HideOutput;
-    st.hovered_row = (hit == NotchHit::ToggleMode).then_some(0);
+    st.hovered_row = match hit {
+        NotchHit::Row(r) => Some(r),
+        NotchHit::ToggleMode => Some(0),
+        _ => None,
+    };
 }
 
 fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
@@ -501,6 +526,18 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
                 }
                 st.expanded_row = None;
                 st.hovered_hide = false;
+                st.last_tick = Instant::now();
+                ensure_timer(hwnd, st, true);
+                drop(guard);
+                render_and_present(hwnd);
+            }
+            NotchHit::Mic => {
+                drop(guard);
+                toggle_mic(hwnd);
+                render_and_present(hwnd);
+            }
+            NotchHit::Row(r) => {
+                st.expanded_row = (st.expanded_row != Some(r)).then_some(r);
                 st.last_tick = Instant::now();
                 ensure_timer(hwnd, st, true);
                 drop(guard);
@@ -570,7 +607,8 @@ fn tick_notch_animation(hwnd: Window) {
         st.last_tick = Instant::now();
         let voice = st.shared.voice.ui_state();
         let live = st.shared.harness.status();
-        if live.running
+        let lens_pinned = st.shared.harness.lens.current().is_some();
+        if (live.running || lens_pinned)
             && !novadive_cursor::is_synthetic_escape_active()
             && escape_down()
         {
@@ -608,6 +646,11 @@ fn tick_notch_animation(hwnd: Window) {
                 || voice.rms_level > 0.014
                 || st.wave.iter().any(|&v| v > 0.18));
         let mic_feedback = st.mic_until.is_some_and(|end| Instant::now() < end);
+        // The mic the user just turned on failed to open: the window shows the reason.
+        if mic_feedback && !listening && voice.last_error.is_some() {
+            st.mic_until = None;
+            st.shared.open_companion.store(true, Ordering::SeqCst);
+        }
         st.expanded = mic_feedback || listening || live.running || output_active || cli_booting || st.expanded_row.is_some();
         let target = if st.expanded { 1.0 } else { 0.0 };
 
@@ -664,11 +707,12 @@ fn tick_notch_animation(hwnd: Window) {
             st.extra_h = target_extra;
             st.extra_vel = 0.0;
             let keep_ticking = mic_feedback || live.running
+                || lens_pinned
                 || listening
                 || cli_booting
                 || st.stop_flash_until.is_some_and(|u| Instant::now() < u)
                 || (!pref_compact && detailed_output_fresh);
-            if !st.expanded || !keep_ticking {
+            if (!st.expanded && !lens_pinned) || !keep_ticking {
                 ensure_timer(hwnd, st, false);
             }
         }
