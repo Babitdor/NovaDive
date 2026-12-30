@@ -28,6 +28,11 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
         return Err(anyhow!("empty model response"));
     }
 
+    // DeepSeek writes its own tool-call markup when no tools are declared to it (NovaCode).
+    if let Some(dec) = parse_dsml(trimmed) {
+        return Ok(dec);
+    }
+
     // 1. Direct JSON parse (unfenced)
     let unfenced = strip_outer_fence(trimmed);
     if let Ok(val) = serde_json::from_str::<Value>(unfenced) {
@@ -179,6 +184,40 @@ fn is_placeholder_decision(dec: &AgentDecision) -> bool {
         AgentDecision::Done { summary, .. } => matches!(summary.trim(), "" | "." | ".." | "..." | "…" | "<verified summary>"),
         AgentDecision::Steps { steps, .. } => steps.is_empty(),
     }
+}
+
+/// `<｜DSML｜invoke name="click"><｜DSML｜parameter name="id" string="true">e66</｜DSML｜parameter>…`
+/// Matches on the tag words only, because the bars around `DSML` vary.
+fn parse_dsml(raw: &str) -> Option<AgentDecision> {
+    // JSON that merely quotes this markup (say, text to type) is not a call.
+    if raw.starts_with('{') || !raw.contains("DSML") {
+        return None;
+    }
+    let steps: Vec<Value> = raw
+        .split("invoke name=\"")
+        .skip(1)
+        .filter_map(|invoke| {
+            let (tool, body) = invoke.split_once('"')?;
+            let mut args = serde_json::Map::new();
+            for param in body.split("parameter name=\"").skip(1) {
+                let (name, rest) = param.split_once('"')?;
+                let (attrs, rest) = rest.split_once('>')?;
+                // A reply cut off mid-value must not become a shortened action.
+                let value = &rest[..rest.find("parameter>")?];
+                let value = &value[..value.rfind("</")?];
+                let value = match serde_json::from_str::<Value>(value) {
+                    Ok(json) if attrs.contains("string=\"false\"") => json,
+                    _ => Value::String(value.to_string()),
+                };
+                args.insert(name.to_string(), value);
+            }
+            body.contains("invoke>").then(|| serde_json::json!({ "tool": tool, "args": args }))
+        })
+        .collect();
+    if steps.is_empty() {
+        return None;
+    }
+    parse_decision_value(&serde_json::json!({ "steps": steps }))
 }
 
 fn strip_outer_fence(s: &str) -> &str {
@@ -406,6 +445,29 @@ mod tests {
                 assert_eq!(steps[1].tool, "done");
             }
             _ => panic!("expected steps"),
+        }
+    }
+
+    #[test]
+    fn reads_deepseek_tool_call_markup() {
+        for bar in ["｜", " | ", "｜｜"] {
+            let raw = r#"<|DSML|calls>
+<|DSML|invoke name="click">
+<|DSML|parameter name="id" string="true">e66</|DSML|parameter>
+</|DSML|invoke>
+<|DSML|invoke name="wait">
+<|DSML|parameter name="ms" string="false">500</|DSML|parameter>
+</|DSML|invoke>
+</|DSML|calls>"#
+                .replace('|', bar);
+            let Ok(AgentDecision::Steps { steps, .. }) = extract_decision(&raw) else { panic!("{raw}") };
+            assert_eq!(steps.len(), 2);
+            assert_eq!((steps[0].tool.as_str(), &steps[0].args["id"]), ("click", &"e66".into()));
+            assert_eq!(steps[1].args["ms"], 500);
+
+            // Cut off inside the second call: only the complete first one runs.
+            let cut = &raw[..raw.find("500").unwrap() + 2];
+            assert!(matches!(extract_decision(cut), Ok(AgentDecision::Steps { steps, .. }) if steps.len() == 1));
         }
     }
 
