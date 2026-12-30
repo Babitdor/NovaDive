@@ -1,9 +1,8 @@
-//! NovaCode (`nova --mode pipe`): one JSON object per line. Protocol: NovaCode `docs/headless.md`.
+//! NovaCode (`nova --mode pipe --no-tools`): one JSON object per line.
 //!
-//! Nova is a full agent with its own file, shell and browser tools, and `--deny-tools` only
-//! rejects approvals. NovaDive wants text only, so it also runs in an app-owned folder whose
-//! policy denies every tool, rejects approvals, and kills the process on any tool call.
-//! Booting takes 30-60 s, so there is no one-shot fallback.
+//! `--no-tools` streams the model with no agent behind it, so Nova cannot touch files, a shell
+//! or a browser; NovaDive runs the actions. Older Nova releases reject the flag and are not used,
+//! because their agent keeps tools that no setting can turn off. A tool frame still kills it.
 
 use crate::discovery::{clean_provider_env, resolve_executable, spawn_cli_command, StderrTail};
 use crate::types::{TurnDelta, TurnRequest, TurnResponse};
@@ -11,39 +10,17 @@ use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, Mutex, Notify};
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(240);
-const TURN_TIMEOUT: Duration = Duration::from_secs(60);
-const NO_TOOLS: &str = "Do not call any tool (no eval, search, files, shell or browser). \
-Answer directly with text only.";
-
-/// Denied by name because Nova's policy file has no wildcard.
-const DENIED_TOOLS: &str = "eval MCPCode MCPTool call_tool search_tools task nova_dispatch summon_agent \
-spawn_agent cancel_agent get_agent list_agents start_async_task update_async_task check_async_task \
-cancel_async_task list_async_tasks shell bash execute execute_code run_tests start_dev_server stop_server \
-daemon python_kernel ls read_file glob grep write_file edit_file delete delete_file move_file apply_patch \
-restore_file NotebookEditTool notebook_edit write_todos fetch_url web_search duckduckgo_search image_gen \
-read_memory write_memory remember forget recall list_memories computer_action computer_start \
-computer_screenshot computer_status computer_save_file CronCreateTool CronDeleteTool CronListTool \
-EnterWorktreeTool ExitWorktreeTool enter_plan_mode exit_plan_mode ask_user_question skill_manage \
-wiki_write wiki_read wiki_search wiki_update_index ui_inspect ui_patch ui_preview ui_commit ui_rollback \
-create_artifact update_artifact list_artifacts sleep_desktop restart_task terminate_task get_task_status \
-get_task_logs list_background_tasks wait_for_task list_waiters send_agent_message read_agent_messages \
-send_message read_messages team_create team_delete team_message task_create task_get task_list \
-task_update task_claim handoff_save capture_terminal TerminalCaptureTool CtxInspectTool inspect_context \
-caveman caveman_tool think speak code_search scan_directory summarize_file file_outline";
+const TURN_TIMEOUT: Duration = Duration::from_secs(90);
 
 fn pipe_args(model: &str) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "--mode", "pipe", "--bare", "--deny-tools", "--trust-workspace", "--no-agent-server",
-        "--startup-timeout", "240",
-    ]
-    .map(String::from)
-    .to_vec();
+    let mut args: Vec<String> = ["--mode", "pipe", "--no-tools"].map(String::from).to_vec();
     let model = model.trim();
     if !model.is_empty() && model != "default" {
         args.extend(["--model".into(), model.into()]);
@@ -51,45 +28,9 @@ fn pipe_args(model: &str) -> Vec<String> {
     args
 }
 
-/// The static list plus every tool the user's Nova knows about: their MCP tools and any tool
-/// their own policy mentions.
-fn denied_tools(nova_home: Option<&Path>) -> Vec<String> {
-    let mut names: Vec<String> = DENIED_TOOLS.split_whitespace().map(String::from).collect();
-    let read = |file: &str| -> Option<Value> {
-        serde_json::from_str(&std::fs::read_to_string(nova_home?.join(file)).ok()?).ok()
-    };
-    if let Some(policy) = read("approval-policy.json") {
-        if let Some(tools) = policy["tools"].as_object() {
-            names.extend(tools.keys().cloned());
-        }
-    }
-    if let Some(cache) = read("mcp_tools_cache.json") {
-        for (server, entry) in cache.as_object().into_iter().flatten() {
-            for tool in entry["tools"].as_array().into_iter().flatten() {
-                if let Some(name) = tool["name"].as_str() {
-                    names.push(format!("{server}_{name}"));
-                }
-            }
-        }
-    }
-    names
-}
-
-/// Writes the deny-all policy. The empty `.git` makes Nova treat this folder, not a parent
-/// repository, as the project whose policy applies.
+/// Nova loads project settings from its folder, so it gets an empty one of its own.
 fn prepare_workdir(dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir.join(".git"))?;
-    std::fs::create_dir_all(dir.join(".nova"))?;
-    let home = novadive_core::paths::home_dir().map(|h| h.join(".nova"));
-    let tools: serde_json::Map<String, Value> = denied_tools(home.as_deref())
-        .into_iter()
-        .map(|name| (name, json!("deny")))
-        .collect();
-    std::fs::write(
-        dir.join(".nova").join("approval-policy.json"),
-        serde_json::to_vec(&json!({ "tools": tools }))?,
-    )
-    .context("could not write Nova's deny-all policy")
+    std::fs::create_dir_all(dir).context("could not create NovaCode's working folder")
 }
 
 #[derive(Debug, PartialEq)]
@@ -151,7 +92,6 @@ struct NovaProc {
     stderr: StderrTail,
     model: String,
     turns: usize,
-    system_prompt: String,
 }
 
 impl NovaProc {
@@ -179,7 +119,6 @@ impl NovaProc {
             child,
             model: model.to_string(),
             turns: 0,
-            system_prompt: String::new(),
         };
         let ready = tokio::time::timeout(BOOT_TIMEOUT, async {
             loop {
@@ -195,7 +134,13 @@ impl NovaProc {
         .unwrap_or_else(|_| Err(anyhow!("Nova startup timed out")));
         match ready {
             Ok(()) => Ok(proc),
-            Err(err) => Err(proc.fail(err).await),
+            Err(err) => {
+                let err = proc.fail(err).await;
+                if format!("{err:#}").contains("unrecognized arguments: --no-tools") {
+                    return Err(anyhow!("This NovaCode is too old for NovaDive. Run `nova update`."));
+                }
+                Err(err)
+            }
         }
     }
 
@@ -226,13 +171,9 @@ impl NovaProc {
         delta_tx: Option<&mpsc::UnboundedSender<TurnDelta>>,
     ) -> Result<(String, String)> {
         let id = uuid::Uuid::new_v4().to_string();
-        // The process keeps the conversation, so instructions go once unless they change.
-        let content = if self.turns == 0 || self.system_prompt != req.system_prompt {
-            format!("{}\n\n{NO_TOOLS}\n\n{}", req.system_prompt, req.prompt)
-        } else {
-            req.prompt.clone()
-        };
-        let mut frame = json!({ "type": "prompt", "id": id, "content": content });
+        let mut frame = json!({
+            "type": "prompt", "id": id, "system": req.system_prompt, "content": req.prompt,
+        });
         if !req.images.is_empty() {
             frame["images"] = req
                 .images
@@ -244,7 +185,6 @@ impl NovaProc {
                 .collect();
         }
         self.turns += 1;
-        self.system_prompt = req.system_prompt.clone();
         self.send(frame).await?;
 
         let (mut text, mut full, mut thoughts, mut error) =
@@ -352,7 +292,7 @@ impl WarmNovaClient {
 
     /// `cancel` drops the process mid-turn, which kills it.
     pub async fn send_turn(
-        &self,
+        self: &Arc<Self>,
         req: &TurnRequest,
         delta_tx: Option<mpsc::UnboundedSender<TurnDelta>>,
         cancel: &Notify,
@@ -360,6 +300,12 @@ impl WarmNovaClient {
         let started = Instant::now();
         let turn = async {
             let mut proc = self.take(req.model.trim(), req.new_session).await?;
+            // Boot the next task's process now, so neither it nor the turn after a
+            // Stop waits for Python to start. A failure shows up on that turn.
+            let spare = (Arc::clone(self), req.model.trim().to_string());
+            tokio::spawn(async move {
+                let _ = spare.0.prewarm(&spare.1).await;
+            });
             let reply = tokio::time::timeout(TURN_TIMEOUT, proc.prompt(req, delta_tx.as_ref()))
                 .await
                 .unwrap_or_else(|_| Err(anyhow!("Nova request timed out after {TURN_TIMEOUT:?}")));
@@ -397,19 +343,10 @@ mod tests {
     use novadive_core::ReasoningEffort;
 
     #[test]
-    fn builds_locked_down_pipe_args() {
+    fn builds_tool_free_pipe_args() {
         let args = pipe_args("default");
-        for flag in ["--bare", "--deny-tools", "--trust-workspace", "--no-agent-server"] {
-            assert!(args.iter().any(|a| a == flag), "{flag}");
-        }
-        assert_eq!(&args[..2], ["--mode", "pipe"]);
-        assert!(!args.iter().any(|a| a == "--model" || a == "--auto-approve" || a == "-p"));
+        assert_eq!(args, ["--mode", "pipe", "--no-tools"]);
         assert_eq!(&pipe_args("opencode:some-model")[args.len()..], ["--model", "opencode:some-model"]);
-
-        let denied = denied_tools(None);
-        for tool in ["eval", "task", "write_file", "shell", "MCPTool", "delete"] {
-            assert!(denied.iter().any(|t| t == tool), "{tool}");
-        }
     }
 
     #[test]
@@ -445,7 +382,7 @@ mod tests {
     async fn real_nova_replies_warm_and_cannot_act() {
         let dir = std::env::temp_dir().join(format!("novadive-nova-real-{}", uuid::Uuid::new_v4()));
         let exe = resolve_executable("nova").expect("nova");
-        let client = WarmNovaClient::with_exe(exe, dir.clone());
+        let client = Arc::new(WarmNovaClient::with_exe(exe, dir.clone()));
         let cancel = Notify::new();
         let boot = Instant::now();
         client.prewarm("default").await.unwrap();
